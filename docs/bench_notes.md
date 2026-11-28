@@ -344,3 +344,12 @@ v43 架构改动:
 - 口径：rx_burst 返回→订单进 buf（含 alloc、含 free 收包 mbuf）；单包单域；不含 tx_burst / DMA / 回报
 - 说明：free(161 行) 在计时区内，此前"不含 free"未做到；本数含 free，~11ns 未剥离
 - 作废：v54 d2-t_rx burst 口径的 p50 139 / p99 3.27µs 及相关 isolcpus/IRQ/sender 对比
+
+## 2026-11-29 稀疏口径最终定稿（v66）
+- 配置：i5-7400@3.0GHz 单核；64 合约（HN=64/OTABN=512，工作集 27KB）；100pps 稀疏；1 包 1 域（解出=建单）
+- 入口：原始 wire 帧 → 42B(ETH/IP/UDP)偏移 → 24B MIRP 头(ParseMirpHeader) → 域 TLV 分派 + VInt(zigzag/LEB128) → 决策 → 预风控(手数/持仓/价格笼子/速率) → 发单侧状态写入 INIT→SUBMITTED + otab 插入([S] 11–12ns) → free rx mbuf → alloc → 98B 报单帧编码
+- 结果（p99.sh 口径 5 轮）：p50 85.4/94.8/90.8/91.5/84.5 → 中位 90.8（84.5–94.8）；p99 151.8/170.8/176.2/151.5/156.1 → 中位 156.1（151.5–176.2）
+- 不含：tx_burst、收包 DMA、veth/内核路径、回报往返、柜台
+- 优化：v62 116.5→v66 90.8（−22%），p99 190.8→156.1（−18%）；10 对 A/B MEDIAN −31.3、POS 10/10
+- 已否：-O3+flto(+60.8,0/10)、-O2+flto(+1.4,2/10)、free 移出(−5.7,7/10)、isolcpus/IRQ/核位、prefetch(+23)、POOL/工作集/keep-warm(噪声内)
+- 密集对照：4 域/包 × 4540 包密集，254.8ns/包 = 63.7ns/单（吞吐摊薄口径，非单包延迟）
