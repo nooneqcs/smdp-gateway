@@ -365,3 +365,14 @@ v43 架构改动:
 ### 备注
 - 中间段（决策/预风控/建单+状态）仅 ~12ns，不是优化大头
 - 已否：-O3/flto、free 移出、isolcpus、prefetch（详见负结果条目）
+
+## 2026-11-29 里程碑：i210 启用 per-packet RX 硬件时间戳（DPDK e1000 PMD 补丁）
+- 背景：i210 硬件支持 1588；但 e1000 PMD 的 igb_timesync_enable 只设 E1000_TSYNCRXCTL_ENABLED（仅 PTP 包打戳），普通数据包不打 → read_rx_timestamp 返回 -EINVAL(-22)
+- 补丁：drivers/net/intel/e1000/igb_ethdev.c, igb_timesync_enable:
+  tsync_ctl |= E1000_TSYNCRXCTL_ENABLED;  →  tsync_ctl |= E1000_TSYNCRXCTL_ENABLED | E1000_TSYNCRXCTL_TYPE_ALL;
+- 构建：meson/ninja 静态重编(default_library=static) + ninja install 到 prefix /home/xjg/dpdk-install
+  坑：pkg-config libdir 指向该 prefix，必须 install，否则静态链的是旧未打补丁库，会误判补丁无效
+- 验证：read_rx_timestamp 返回 0；20 包时间戳逐包递增，间隔 5.0996ms（= 发送间隔 5ms + 抖动）
+- 限制：read_tx_timestamp 仍 -22；i210 TX 打戳需 advanced TX 描述符 TS 位，legacy 描述符无 → TX 硬件戳未做
+- 解锁：可测收包侧“线上到达(SFD) → rx_burst 返回”的硬件延迟（phc_now − rx_ts）；wire-to-wire 仍缺 TX 硬件戳
+- 复现：igb_ethdev.c 上述一行 + 静态重编 + install 到 prefix
