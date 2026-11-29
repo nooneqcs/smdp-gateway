@@ -376,3 +376,21 @@ v43 架构改动:
 - 限制：read_tx_timestamp 仍 -22；i210 TX 打戳需 advanced TX 描述符 TS 位，legacy 描述符无 → TX 硬件戳未做
 - 解锁：可测收包侧“线上到达(SFD) → rx_burst 返回”的硬件延迟（phc_now − rx_ts）；wire-to-wire 仍缺 TX 硬件戳
 - 复现：igb_ethdev.c 上述一行 + 静态重编 + install 到 prefix
+
+## i210 硬件时间戳可用性定案（2026-11-29）
+环境：i210 / DPDK 25.11.3（igb PMD）/ 1G 链路。
+
+### RX 硬件时间戳：可用（同钟差值口径）
+- 读取：rte_eth_timesync_read_rx_timestamp（igb 读全局 RXSTMP）；需 timesync_enable + TSYNCRXCTL TYPE_ALL（已有补丁）。
+- 实测 200pps 稀疏：(SYSTIM − RXSTMP) ≈ 18.6–19.6µs，随负载变（满载 min≈5.9µs）。这是"硬件戳 vs now"的绝对偏差，非代码错（rawdiff==diff_ns）。Intel 记录的 1G RX 延迟仅 448ns，与此 19µs 无关。
+- 口径：同钟差值可用（间隔/抖动/环回往返/Rx→Tx 本地延迟）；绝对 wire→app 不对外报（19µs 随负载漂、未标定）。绝对需环回标定 + phc2sys。
+
+### TX 硬件时间戳：可用（DPDK igb，已实测打通）
+- rte_eth_timesync_read_tx_timestamp 在链路 up、包真正发出后返回有效戳：1G 实测 TSYNCTXCTL=0x11(VALID=1|ENABLED)、TXSTMP=20640ns、opkts=1。
+- 之前反复 TXSTMP=0 的根因：dev_start 后链路还没协商好(~1-2s)就发包 → opkts=0（没发出）→ 无戳；不是打戳 bug。
+- 关键：发 TX 前必须等 link up（轮询 rte_eth_link_get_nowait 直到 link_status=1）再发。
+- enable：TSYNCTXCTL |= ENABLED（已去掉原先多余的 (3<<12)=MAX_ALLOWED_DLY，非主因）。
+- Linux 参考 TX 延迟修正：1G 加 178ns（IGB_I210_TX_LATENCY_1000，DPDK 未减）。
+
+### 结论
+i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区间/抖动、Tx-Rx 环回或本地"行情进→发单出"延迟）。绝对时间需 phc2sys + 标定，不对外。
