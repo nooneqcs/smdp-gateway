@@ -8,11 +8,24 @@
 namespace smdp {
 
 struct ContractState {
+    // ---- hot: touched every tick, compact (first ~2 cache lines) ----
+    int64_t last_change_no = 0;
+    double  codecPrice = 0.0;
+    double  priceTick  = 0.0;
+    int32_t volMultiple = 0;
+    double  bid = 0.0;
+    int64_t bidVol = 0;
+    double  ask = 0.0;
+    int64_t askVol = 0;
+    double  last = 0.0;
+    int64_t volume = 0;
+    double  openInterest = 0.0;
+    double  turnover = 0.0;
+    // ---- cold: only snapshot / extended domains ----
     ContractInfo    info{};
     TradeMarketData trade{};
     Book            book{};
-    int64_t         last_change_no = 0;
-    uint32_t        gaps           = 0;
+    uint32_t        gaps = 0;
 };
 
 class MarketStore {
@@ -43,4 +56,3 @@ private:
 };
 
 } // namespace smdp
-

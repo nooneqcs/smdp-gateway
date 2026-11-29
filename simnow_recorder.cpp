@@ -1,3 +1,4 @@
+// simnow_recorder.cpp —— SimNow 行情接入；可选实时 MIRP 发送到 veth
 #include <cstdint>
 #include <x86intrin.h>
 #include "ThostFtdcMdApi.h"
@@ -6,9 +7,18 @@
 #include <cstdlib>
 #include <ctime>
 #include <unistd.h>
-#include <x86intrin.h>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <map>
+#include <sys/socket.h>
+#include <linux/if_packet.h>
+#include <net/ethernet.h>
+#include <net/if.h>
+#include <arpa/inet.h>
+#include "wire_frame.h"
+#include "mrp_encode_real2.h"
+#include "mirp.h"
 
 static FILE* g_fp = nullptr;
 static long  g_count = 0;
@@ -25,6 +35,72 @@ struct RecTick {
     int64_t volume;
     double  turnover, openInterest;
 };
+
+// ---------------- live TX ----------------
+static int           g_txfd = -1;
+static sockaddr_ll   g_sll{};
+static uint8_t       g_smac[6] = {0};
+static uint8_t       g_dmac[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
+static const uint8_t g_sip[4] = {10,0,0,12};
+static const uint8_t g_dip[4] = {239,0,0,1};
+static int32_t       g_pktno = 0;
+static uint8_t       g_body[sizeof(smdp::MirpHeader) + 512];
+static uint8_t       g_frame[1024];
+
+struct InstState { int64_t ino=0, cn=0; double base=0; int64_t pv=0, poi=0; double pt=0; bool seen=false; };
+static std::map<std::string, InstState> g_st;
+static int64_t g_nextino = 0;
+
+static bool tx_init(const char* dev) {
+    g_txfd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (g_txfd < 0) { perror("AF_PACKET(root?)"); return false; }
+    unsigned idx = if_nametoindex(dev);
+    if (!idx) { perror("if_nametoindex"); return false; }
+    char p[128]; snprintf(p, sizeof p, "/sys/class/net/%s/address", dev);
+    FILE* f = fopen(p, "r");
+    if (f) { unsigned a,b,c,d,e,g;
+        if (fscanf(f,"%x:%x:%x:%x:%x:%x",&a,&b,&c,&d,&e,&g)==6) {
+            g_smac[0]=a;g_smac[1]=b;g_smac[2]=c;g_smac[3]=d;g_smac[4]=e;g_smac[5]=g; }
+        fclose(f);
+    }
+    g_sll.sll_family=AF_PACKET; g_sll.sll_ifindex=(int)idx;
+    g_sll.sll_halen=6; memcpy(g_sll.sll_addr, g_dmac, 6);
+    return true;
+}
+
+static inline void tx_send_tick(const RecTick& t) {
+    InstState& s = g_st[std::string(t.instrument)];
+    if (!s.seen) {
+        s.seen = true; s.ino = ++g_nextino; s.cn = 0;
+        s.base = t.bid1; s.pv = t.volume; s.pt = t.turnover;
+        s.poi = (int64_t)llround(t.openInterest);
+    }
+    const double tick = 0.01;
+    realdata::RealRec r{};
+    r.ino=s.ino; r.changeNo=++s.cn;
+    r.codecPrice=s.base; r.priceTick=tick; r.volMultiple=1;
+    r.first = (r.changeNo == 1) ? 1 : 0;              // 首帧带 0x0101
+    r.bidOff  = (int64_t)llround((t.bid1 - s.base)/tick);
+    r.askOff  = (int64_t)llround((t.ask1 - s.base)/tick);
+    r.lastOff = (int64_t)llround((t.last - s.base)/tick);
+    r.bidVol=t.bid1Vol; r.askVol=t.ask1Vol;
+    r.volChg=t.volume - s.pv; s.pv=t.volume;
+    r.turnOff=(int64_t)llround(t.turnover - s.pt); s.pt=t.turnover;
+    r.oiChg=(int64_t)llround(t.openInterest) - s.poi; s.poi=(int64_t)llround(t.openInterest);
+
+    size_t dlen = realdata::EncodeReal(g_body + sizeof(smdp::MirpHeader), r);
+    if (!dlen) return;
+    smdp::MirpHeader mh{};
+    mh.Flag=0x01; mh.TypeID=0x01; mh.Length=(uint16_t)dlen;
+    mh.PacketNo=(uint32_t)(++g_pktno); mh.TopicID=1001;
+    std::memcpy(g_body, &mh, sizeof mh);
+
+    size_t flen = wire::BuildUdpFrame(g_frame, g_body, sizeof(smdp::MirpHeader)+dlen,
+                                      g_dmac, g_smac, g_sip, g_dip, 40000, 1001, 0);
+    if (sendto(g_txfd, g_frame, flen, 0, (struct sockaddr*)&g_sll, sizeof g_sll) < 0)
+        perror("sendto");
+}
+// -------------- live TX end --------------
 
 class MdSpi : public CThostFtdcMdSpi {
 public:
@@ -88,6 +164,10 @@ public:
         t.volume = d->Volume;
         t.turnover = d->Turnover;
         t.openInterest = d->OpenInterest;
+
+        if (g_txfd >= 0 && t.bid1 > 0.0 && t.bid1 < 1e300 && t.ask1 > 0.0 && t.ask1 < 1e300)
+            tx_send_tick(t);
+
         if (!g_nowrite) fwrite(&t, sizeof t, 1, g_fp);
         { uint64_t __d = __rdtsc() - __t0; g_cyc_sum += __d; if (__d < g_cyc_min) g_cyc_min = __d; if (__d > g_cyc_max) g_cyc_max = __d; }
         if (++g_count % 200 == 0) { fflush(g_fp); printf("[inf] %ld ticks\n", g_count); fflush(stdout); }
@@ -119,6 +199,12 @@ int main(int argc, char** argv)
     g_fp = fopen("ticks_simnow.bin", "wb");
     if (!g_fp) { perror("fopen"); return 1; }
 
+    if (!getenv("NOSEND")) {
+        const char* txdev = getenv("TXDEV") ? getenv("TXDEV") : "veth0";
+        if (!tx_init(txdev)) return 1;
+        printf("[inf] TX -> %s\n", txdev); fflush(stdout);
+    }
+
     CThostFtdcMdApi* api = CThostFtdcMdApi::CreateFtdcMdApi("./flow/");
     MdSpi spi(api);
 
@@ -138,7 +224,7 @@ int main(int argc, char** argv)
     if (g_count) printf("[cyc] handler avg=%.1f min=%llu max=%llu\n", (double)g_cyc_sum / g_count, (unsigned long long)g_cyc_min, (unsigned long long)g_cyc_max);
     printf("[inf] total %ld ticks -> ticks_simnow.bin\n", g_count);
     fclose(g_fp);
-    if (g_ts_fp) fclose(g_ts_fp);
+    fclose(g_ts_fp);
     api->Release();
     return 0;
 }
