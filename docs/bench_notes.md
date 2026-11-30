@@ -467,3 +467,11 @@ i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区
 - 重跑: snap=6527 delta=3286 pkts=9813 compares=52464, err 全0
 - 结论: 真实协议档位语义(增删移动)下端到端闭环全0, 不再是下标覆盖自洽
 - 注: opt_tick.inc 6741条map初始化编译极慢(-O0 55s/-O2>92s), 离线工具用-O0; 后续可改数组+二分
+
+## MIRP 解析性能实测(2026-11-30, harness_dec 纯解析)
+- 语料 /tmp/hist_shfe.pcap: 历史2025-03-03、232合约、MIRP编码; pkts=159121, bytes=151298749(151MB), ~951B/包、~100域/包
+- 口径: ParseMirpHeader + TLV域遍历 + 域体decode(ContractHead/ContractInfo/PriceLevelDelta/TradeSummary/PriceBookLevel), 不含簿组装
+- 结果(单核 -O2 -msse4.1, 50轮中位, rdtsc_ovh=29cyc): cyc/B=4.34, cyc/包=4128, ns/包=1375.9, pkt/s=72.7万
+- 拆解: 头+TLV遍历 0.76 cyc/B(=723cyc/包); 域体decode加~3.6 → 4.34
+- 标注: 解析内核(软件层)非端到端; 完整A含OrderBook簿更新另测(此前34.8=OrderBook簿vector只增+全排序bug假值,需修截断)
+- 工具: ~/smdp-gateway/benchmark/harness_dec.cpp/.binary
