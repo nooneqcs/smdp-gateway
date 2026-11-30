@@ -443,3 +443,9 @@ i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区
 - 流式（49.5 MB / 65,180 包）：min 2.321 / p50 2.322 / max 2.348，spread 1.2%，first 2.328 → last 2.322
 - 结论：大小工作集均稳定、无热漂移；L1→流式 +16.8% 为内存层次税，非抖动（20 次稳定复现）
 - 对外口径：生产（小合约集、工作集 L1）**1.99 cyc/字节**；全市场回放（压力上限）**2.32 cyc/字节**
+
+## 主题1000 五档全量链路闭环 (2026-11-30)
+- 输入 /tmp/sim7000.bin: 6527合约 59068条
+- 编码 bin2wire5_v6(TopicID=1000,5档): snap=6527 delta=2989 pkts=9516 inst=6527 skip=0 drop=0
+- verify5_v2: truth 6527合约/59068条, compares=52464, err price/vol/oi/turn/last 全0
+- 修复: commit()漏分配 s.ino 导致全快照(delta=0); 改首帧 s.ino=++g_ino (早于build_snap_str)
