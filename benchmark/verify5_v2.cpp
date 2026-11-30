@@ -10,6 +10,7 @@
 #include "delta.h"
 #include "mirp.h"
 #include "book.h"
+#include "orderbook.h"
 using namespace smdp;
 
 #pragma pack(push,1)
@@ -50,7 +51,7 @@ static bool changed(const MdRec&a,const MdRec&b,double codec,double tick){
     int64_t ob=(b.LastPrice<DBLMAX*0.5)?(int64_t)llround((b.LastPrice-codec)/tick):0;
     bool va=(a.LastPrice<DBLMAX*0.5), vb=(b.LastPrice<DBLMAX*0.5); if(va!=vb) return true; if(va&&a.LastPrice!=b.LastPrice) return true; return false;
 }
-struct St { Book book; double codec=0,tick=0.01,last=0,turn=0; int64_t vol=0,oi=0; size_t k=1; std::string ins; };
+struct St { OrderBook book; double codec=0,tick=0.01,last=0,turn=0; int64_t vol=0,oi=0; size_t k=1; std::string ins; };
 static long dbgLo=0,dbgVc=0,dbgTo=0,dbgOi=0;
 static std::map<std::string,St> st;
 static std::map<int32_t,std::string> ino2ins;
@@ -113,7 +114,7 @@ struct V {
             St& s=st[cur]; if(cur=="ru2701") if(0)std::printf("[SNAP] vol=%d\n",md.Volume); s.vol=md.Volume; s.oi=(int64_t)llround(md.OpenInterest);
             s.turn=md.Turnover; s.last=md.LastPrice; s.k=1; cs=&s; pending=false; } break;
         case 0x0103:{ if(!cs) return; PriceBookLevel lv{};
-            if(DecodePriceBookLevel(d,lv)) cs->book.LoadSnapshotLevel(lv); } break;
+            if(DecodePriceBookLevel(d,lv)) cs->book.LoadSnapshot(OBLevel{(double)lv.Price,(int64_t)lv.Volume}, lv.Direction); } break;
         }
     }
 };

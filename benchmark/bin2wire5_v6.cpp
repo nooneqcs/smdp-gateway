@@ -110,15 +110,27 @@ static size_t build_snap_str(uint8_t* out,const MdRec& r,CState& s){
     return (size_t)(p-out);
 }
 static size_t build_delta_str(uint8_t* out,const MdRec& r,CState& s){
-    char evb[5],eva[5]; int chg=0;
-    for(int l=0;l<5;++l){
-        bool nb=has(r.BidPrice[l],r.BidVolume[l]), ob=has(s.bp[l],s.bv[l]);
-        if(nb&&!ob){evb[l]='1';++chg;} else if(!nb&&ob){evb[l]='3';++chg;}
-        else if(nb&&ob&&(r.BidPrice[l]!=s.bp[l]||r.BidVolume[l]!=s.bv[l])){evb[l]='2';++chg;} else evb[l]=0;
-        bool na=has(r.AskPrice[l],r.AskVolume[l]), oa=has(s.ap[l],s.av[l]);
-        if(na&&!oa){eva[l]='1';++chg;} else if(!na&&oa){eva[l]='3';++chg;}
-        else if(na&&oa&&(r.AskPrice[l]!=s.ap[l]||r.AskVolume[l]!=s.av[l])){eva[l]='2';++chg;} else eva[l]=0;
-    }
+    struct Ev { char ev; int lvl; double px; int32_t vol; };
+    Ev evb[16], eva[16]; int nb=0, na=0;
+    auto diffSide=[&](const double* op,const int32_t* ov,const double* np,const int32_t* nv,Ev* evs,int& ne){
+        for(int i=0;i<5;++i){                                  // 删除: 旧价不在新簿
+            if(!has(op[i],ov[i])) continue;
+            bool found=false;
+            for(int j=0;j<5;++j) if(has(np[j],nv[j]) && np[j]==op[i]){found=true;break;}
+            if(!found){ evs[ne].ev='3'; evs[ne].lvl=i+1; evs[ne].px=op[i]; evs[ne].vol=0; ++ne; }
+        }
+        for(int j=0;j<5;++j){                                  // 增加/修改: 新价
+            if(!has(np[j],nv[j])) continue;
+            bool found=false; int32_t ovv=0;
+            for(int i=0;i<5;++i) if(has(op[i],ov[i]) && op[i]==np[j]){found=true;ovv=ov[i];break;}
+            if(!found){ evs[ne].ev='1'; evs[ne].lvl=j+1; evs[ne].px=np[j]; evs[ne].vol=nv[j]; ++ne; }
+            else if(ovv!=nv[j]){ evs[ne].ev='2'; evs[ne].lvl=j+1; evs[ne].px=np[j]; evs[ne].vol=nv[j]; ++ne; }
+        }
+    };
+    diffSide(s.bp,s.bv,r.BidPrice,r.BidVolume,evb,nb);
+    diffSide(s.ap,s.av,r.AskPrice,r.AskVolume,eva,na);
+
+    int chg=nb+na;
     int64_t vc=(int64_t)r.Volume-s.lastVol, oi=(int64_t)r.OpenInterest-s.lastOI;
     double td=r.Turnover-s.lastTurn;
     int64_t lo=(r.LastPrice<DBLMAX*0.5)?(int64_t)llround((r.LastPrice-s.codec)/s.tick):0;
@@ -128,10 +140,8 @@ static size_t build_delta_str(uint8_t* out,const MdRec& r,CState& s){
     uint8_t* p=out; uint8_t* sz;
     p=fastenc::BeginDomain(p,0x0003,&sz);
     p=fastenc::PutVInt(p,s.ino); p=fastenc::PutVInt(p,++s.changeNo); p=fastenc::EndDomain(p,sz);
-    for(int l=0;l<5;++l){ if(!evb[l])continue;
-        p=emit_lvl(p,evb[l],'0',l+1,(evb[l]=='3')?s.bp[l]:r.BidPrice[l],s.codec,s.tick,(evb[l]=='3')?0:r.BidVolume[l]); }
-    for(int l=0;l<5;++l){ if(!eva[l])continue;
-        p=emit_lvl(p,eva[l],'1',l+1,(eva[l]=='3')?s.ap[l]:r.AskPrice[l],s.codec,s.tick,(eva[l]=='3')?0:r.AskVolume[l]); }
+    for(int i=0;i<nb;++i) p=emit_lvl(p,evb[i].ev,'0',evb[i].lvl,evb[i].px,s.codec,s.tick,evb[i].vol);
+    for(int i=0;i<na;++i) p=emit_lvl(p,eva[i].ev,'1',eva[i].lvl,eva[i].px,s.codec,s.tick,eva[i].vol);
     if(sum){
         int64_t to=(int64_t)llround((td-(double)vc*s.codec)/s.tick);
         p=fastenc::BeginDomain(p,0x1002,&sz);
@@ -140,6 +150,7 @@ static size_t build_delta_str(uint8_t* out,const MdRec& r,CState& s){
     }
     return (size_t)(p-out);
 }
+
 static void commit(CState& s,const MdRec& r){
     for(int l=0;l<5;++l){ s.bp[l]=r.BidPrice[l]; s.bv[l]=r.BidVolume[l]; s.ap[l]=r.AskPrice[l]; s.av[l]=r.AskVolume[l]; }
     s.lastVol=r.Volume; s.lastOI=r.OpenInterest; s.lastTurn=r.Turnover;
