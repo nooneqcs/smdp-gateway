@@ -107,7 +107,7 @@ int main(int argc,char**argv){
     int need=2000; for(int i=eal;i<argc;i++){ if(argv[i][0]>='0'&&argv[i][0]<='9'){need=atoi(argv[i]);break;} } if(need<=0)need=2000;
     std::memset(g_otab,0,sizeof(g_otab)); std::memset(g_hot,0,sizeof(g_hot)); std::memset(g_whot,0,sizeof(g_whot));
     g_mp=rte_pktmbuf_pool_create("p",POOL_N,256,0,RTE_MBUF_DEFAULT_BUF_SIZE,rte_socket_id()); if(!g_mp){printf("mempool fail\n");return -1;}
-    if(port_init(0)!=0) return -1; rte_eth_dev_set_link_up(0); rte_delay_ms(2000);
+    if(port_init(0)!=0) return -1; rte_eth_dev_set_link_up(0); { const char*__w=getenv("WAIT_MS"); unsigned __wm=__w?(unsigned)atoi(__w):2000u; if(__wm) rte_delay_ms(__wm); printf("[CFG] wait_ms=%u\n",__wm); }
     const bool trade_on=(getenv("NOTRADE")==nullptr);
     oms::RiskCfg rcfg; oms::RiskState rst;
     size_t CAP=(size_t)need+4096;
@@ -125,12 +125,13 @@ int main(int argc,char**argv){
     std::vector<int64_t> touched; touched.reserve(64);
     std::vector<uint64_t> segB,segX,segW; segB.reserve((size_t)need*2+64);segX.reserve((size_t)need*2+64);segW.reserve((size_t)need*2+64);
     uint64_t pkts=0; int64_t topic=-1; const uint16_t kHdr=14+20+8;
+    int g_touch=getenv("TOUCH")?atoi(getenv("TOUCH")):0; printf("[CFG] touch=%d\n",g_touch);
     double t0=(double)rte_rdtsc_precise()/hz, t_end=t0+180.0; printf("等待 MIRP 流量...\n");
     for(;;){
         struct rte_mbuf*mb[BURST]; uint16_t nb=rte_eth_rx_burst(0,0,mb,BURST);
         if(nb==0){ if(trade_on) warm_idle(); if((double)rte_rdtsc_precise()/hz>t_end) break; continue; }
         uint64_t t_rx=rte_rdtsc(); int ntx=0;
-        for(uint16_t i=0;i<nb;i++){ uint64_t t_pkt=rte_rdtsc();
+        for(uint16_t i=0;i<nb;i++){ if(g_touch){ volatile uint8_t __tc=0; const uint8_t*__tp=rte_pktmbuf_mtod(mb[i],const uint8_t*); uint16_t __tl=mb[i]->data_len; for(uint16_t __ti=0;__ti<__tl;__ti+=64) __tc+=__tp[__ti]; } uint64_t t_pkt=rte_rdtsc();
             if(i+1<nb) rte_prefetch0(rte_pktmbuf_mtod(mb[i+1],void*));
             uint8_t*d=rte_pktmbuf_mtod(mb[i],uint8_t*); uint16_t len=mb[i]->data_len;
             Order specs[8]; int nspec=0;
@@ -158,14 +159,14 @@ int main(int argc,char**argv){
                     }
                 }
             }
-            struct rte_mbuf *rxm=mb[i]; if(nspec==0) rte_pktmbuf_free(rxm);               // 先 free 再 alloc
+            rte_pktmbuf_free(mb[i]);               // 先 free 再 alloc
             for(int k=0;k<nspec;k++){
-                struct rte_mbuf*m=rte_pktmbuf_alloc(g_mp); if(!m){++g_s.alloc_fail; if(k==nspec-1) rte_pktmbuf_free(rxm); continue;}
+                struct rte_mbuf*m=rte_pktmbuf_alloc(g_mp); if(!m){++g_s.alloc_fail;continue;}
                 uint8_t*p=rte_pktmbuf_mtod(m,uint8_t*); uint16_t fl=build_order_frame_fast(p,specs[k]); ++opktno;
-                if(!fl){ rte_pktmbuf_free(m); if(k==nspec-1) rte_pktmbuf_free(rxm); continue; }
+                if(!fl){ rte_pktmbuf_free(m); continue; }
                 m->data_len=fl; m->pkt_len=fl; ++g_s.orders;
                 uint64_t d2=rte_rdtsc(); if(g_ntord<CAP) g_tord[g_ntord++]=d2-t_pkt;
-                if(ntx<TXBUF) txbuf[ntx++]=m; else { rte_pktmbuf_free(m); ++g_s.tx_drop; } if(k==nspec-1) rte_pktmbuf_free(rxm);
+                if(ntx<TXBUF) txbuf[ntx++]=m; else { rte_pktmbuf_free(m); ++g_s.tx_drop; }
             }
         }
         uint64_t t_b=rte_rdtsc(); segB.push_back((t_b-t_rx)/nb);
