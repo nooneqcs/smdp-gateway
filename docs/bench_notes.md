@@ -475,3 +475,9 @@ i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区
 - 拆解: 头+TLV遍历 0.76 cyc/B(=723cyc/包); 域体decode加~3.6 → 4.34
 - 标注: 解析内核(软件层)非端到端; 完整A含OrderBook簿更新另测(此前34.8=OrderBook簿vector只增+全排序bug假值,需修截断)
 - 工具: ~/smdp-gateway/benchmark/harness_dec.cpp/.binary
+
+## MIRP 完整A(解析+簿)优化 2026-11-30: 9.08 cyc/B
+- 语料 hist_shfe.pcap(151MB/159k包); 口径=头+TLV+域体decode+OrderBook更新(生产5档有序簿,有序插入不sort)
+- 结果(单核 -O2 -msse4.1,50轮中位): cyc/B=9.08, cyc/包=8636, ns/包=2878.7, pkt/s=34.7万, ~86cyc/域
+- 拆解: 解析内核4.34 + 簿更新4.74
+- 演进: OrderBook sort版17.87 → 有序5档簿9.08; unordered_map版31(簿查hash/cache miss假值)
