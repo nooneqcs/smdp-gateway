@@ -449,3 +449,8 @@ i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区
 - 编码 bin2wire5_v6(TopicID=1000,5档): snap=6527 delta=2989 pkts=9516 inst=6527 skip=0 drop=0
 - verify5_v2: truth 6527合约/59068条, compares=52464, err price/vol/oi/turn/last 全0
 - 修复: commit()漏分配 s.ino 导致全快照(delta=0); 改首帧 s.ino=++g_ino (早于build_snap_str)
+
+## 2026-11-30 收尾: 0x1018核查 + verify5_v2清打印
+- 0x1018: market.cpp/market2.cpp/market2_pf.cpp 均为 if(fid==0x1018){Double}else{VInt} 正确分支; Decode/EncodeCurrDelta 均裸8字节memcpy, delta_test通过. 判定无bug, 关闭.
+- 端序注记: IterateDomainsT 域头 memcpy 读fid/fsz, double亦memcpy, 全栈host小端自洽; 仅对自编自解成立, 对齐官方wire字节序是协议层另一议题(五档verify测不出).
+- verify5_v2: [D]/[V]/[SNAP]/[DBG]/[UNK] 加if(0)屏蔽, 输出仅truth/pkts两行; 重编需-msse4.1并链book/decode/delta/mirp/vint.cpp; 重跑compares=52464 err全0不变.

@@ -60,7 +60,7 @@ static void compare(St& s){
     auto it=T.find(s.ins); if(it==T.end()) return; TI& t=it->second;
     if(s.k>=t.ch.size()) return;
     const MdRec& g=t.r[t.ch[s.k]];
-    if(s.ins=="ru2701"&&s.k<=6) std::printf("[DBG] k=%zu st(v=%ld oi=%ld t=%.0f l=%.2f) tr(v=%d oi=%d t=%.0f l=%.2f)\n",s.k,(long)s.vol,(long)s.oi,s.turn,s.last,g.Volume,g.OpenInterest,g.Turnover,g.LastPrice);
+    if(s.ins=="ru2701"&&s.k<=6) if(0)std::printf("[DBG] k=%zu st(v=%ld oi=%ld t=%.0f l=%.2f) tr(v=%d oi=%d t=%.0f l=%.2f)\n",s.k,(long)s.vol,(long)s.oi,s.turn,s.last,g.Volume,g.OpenInterest,g.Turnover,g.LastPrice);
     bool bad=false;
     auto ckv=[&](int64_t x,int64_t y){ if(x!=y){++eV;bad=true;} };
     for(int l=0;l<5;++l){
@@ -78,11 +78,12 @@ static void compare(St& s){
     if(g.LastPrice<DBLMAX*0.5 && std::fabs(s.last-g.LastPrice)>1e-6*std::max(1.0,std::fabs(g.LastPrice))){++eL;bad=true;}
     ++cmpN;
     if(bad&&!firstErr&&s.ins!="au2702"){ firstErr=true;
-        std::printf("[MISMATCH] %s k=%zu truth(vol=%d oi=%d turn=%.3f last=%.4f)\n",s.ins.c_str(),s.k,g.Volume,g.OpenInterest,g.Turnover,g.LastPrice);
+        std::printf("[MISMATCH] %s k=%zu tick=%.4f truth(vol=%d oi=%d turn=%.3f last=%.4f)\n",s.ins.c_str(),s.k,s.tick,g.Volume,g.OpenInterest,g.Turnover,g.LastPrice);
         std::printf("  state(vol=%ld oi=%ld turn=%.3f last=%.4f)\n",(long)s.vol,(long)s.oi,s.turn,s.last);
         for(int l=0;l<5;++l)
             std::printf("  b%d book(%.4f,%ld) truth(%.4f,%d)\n",l+1,s.book.Bid[l].Price,(long)s.book.Bid[l].Volume,
                 has(g.BidPrice[l],g.BidVolume[l])?g.BidPrice[l]:-1.0,g.BidVolume[l]);
+        for(int l=0;l<5;++l) std::printf("  a%d book(%.4f,%ld) truth(%.4f,%d)\n",l+1,s.book.Ask[l].Price,(long)s.book.Ask[l].Volume, has(g.AskPrice[l],g.AskVolume[l])?g.AskPrice[l]:-1.0,g.AskVolume[l]);
     }
     ++s.k;
 }
@@ -90,16 +91,16 @@ struct V {
     std::string cur; St* cs=nullptr; bool pending=false; int8_t type=0;
     void flush(){ if(pending&&cs) compare(*cs); pending=false; }
     void OnDomain(const DomainRef& d){
-        { static int dcd=0; if(dcd<34){++dcd; std::printf("[D] %04x sz=%d\n",(uint16_t)d.FieldID,d.FieldSize);} }
+        { static int dcd=0; if(dcd<34){++dcd; if(0)std::printf("[D] %04x sz=%d\n",(uint16_t)d.FieldID,d.FieldSize);} }
         switch((uint16_t)d.FieldID){
         case 0x0003:{ flush();
             ContractDeltaHead h{}; if(DecodeContractHead(d,h)<0) return;
-            auto it=ino2ins.find((int32_t)h.InstrumentNo); if(it==ino2ins.end()){ if(g_unk<5){++g_unk; std::printf("[UNK] ino=%lld\n",(long long)h.InstrumentNo);} cs=nullptr; return; }
-            cur=it->second; { static int kc=0; if(kc<14){++kc; std::printf("[V] %s cn=%lld\n",cur.c_str(),(long long)h.ChangeNo);} } cs=&st[cur]; pending=true; } break;
+            auto it=ino2ins.find((int32_t)h.InstrumentNo); if(it==ino2ins.end()){ if(g_unk<5){++g_unk; if(0)std::printf("[UNK] ino=%lld\n",(long long)h.InstrumentNo);} cs=nullptr; return; }
+            cur=it->second; { static int kc=0; if(kc<14){++kc; if(0)std::printf("[V] %s cn=%lld\n",cur.c_str(),(long long)h.ChangeNo);} } cs=&st[cur]; pending=true; } break;
         case 0x1001:{ if(type!=0x01) return; if(!cs) return; PriceLevelDelta lv{};
             if(DecodePriceLevelDelta(d,lv)>=0) cs->book.ApplyDelta(lv,cs->codec,cs->tick); } break;
         case 0x1002:{ if(type!=0x01) return; if(!cs) return; TradeSummary ts{};
-            if(DecodeTradeSummary(d,ts)>=0){ { static int vcx=0; if(vcx<14){++vcx; std::printf("[V] %s vc=%ld oi=%ld\n",cs->ins.c_str(),(long)ts.VolumeChange,(long)ts.OpenInterestChange);} }
+            if(DecodeTradeSummary(d,ts)>=0){ { static int vcx=0; if(vcx<14){++vcx; if(0)std::printf("[V] %s vc=%ld oi=%ld\n",cs->ins.c_str(),(long)ts.VolumeChange,(long)ts.OpenInterestChange);} }
                 dbgLo=ts.LastPriceOffset; dbgVc=ts.VolumeChange; dbgTo=ts.TurnoverOffset; dbgOi=ts.OpenInterestChange;
                 cs->vol+=ts.VolumeChange; cs->oi+=ts.OpenInterestChange;
                 cs->turn+=(double)ts.VolumeChange*cs->codec+(double)ts.TurnoverOffset*cs->tick;
@@ -109,7 +110,7 @@ struct V {
             std::string ins(ci.InstrumentID); St& s=st[ins]; s.ins=ins; s.codec=ci.CodecPrice;
             s.tick=ci.PriceTick>0?ci.PriceTick:0.01; s.k=0; ino2ins[ci.InstrumentNo]=ins; cur=ins; cs=&s; pending=false; } break;
         case 0x0102:{ TradeMarketData md{}; if(d.FieldSize>=(int)sizeof(md)) std::memcpy(&md,d.Body,sizeof md);
-            St& s=st[cur]; if(cur=="ru2701") std::printf("[SNAP] vol=%d\n",md.Volume); s.vol=md.Volume; s.oi=(int64_t)llround(md.OpenInterest);
+            St& s=st[cur]; if(cur=="ru2701") if(0)std::printf("[SNAP] vol=%d\n",md.Volume); s.vol=md.Volume; s.oi=(int64_t)llround(md.OpenInterest);
             s.turn=md.Turnover; s.last=md.LastPrice; s.k=1; cs=&s; pending=false; } break;
         case 0x0103:{ if(!cs) return; PriceBookLevel lv{};
             if(DecodePriceBookLevel(d,lv)) cs->book.LoadSnapshotLevel(lv); } break;
