@@ -460,3 +460,10 @@ i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区
 - 旧Book固定5槽按下标覆盖, 跨档插入删除丢档(真bug); verify5自洽因encode同为下标diff+synth固定5档
 - 新增 src/orderbook.h/.cpp: 可超N档有序簿, '1'加/'2'改/'3'删按价格定位, Publish取前5
 - tests/orderbook_move_test.cpp 全PASS; 旧Book未动, 第2步再改encode
+
+## 2026-11-30 档位语义第2步: encode价格簿diff + verify切OrderBook
+- bin2wire5_v6 build_delta_str 改价格簿diff: 旧簿(s.bp/bv)vs新帧(r), 旧价缺->'3'删, 新价缺->'1'增, 同价量变->'2'改, PriceLevel用帧内rank
+- verify5_v2 切OrderBook(新语义), 0x0103->LoadSnapshot(OBLevel,lv.Direction)
+- 重跑: snap=6527 delta=3286 pkts=9813 compares=52464, err 全0
+- 结论: 真实协议档位语义(增删移动)下端到端闭环全0, 不再是下标覆盖自洽
+- 注: opt_tick.inc 6741条map初始化编译极慢(-O0 55s/-O2>92s), 离线工具用-O0; 后续可改数组+二分
