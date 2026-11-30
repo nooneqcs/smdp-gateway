@@ -454,3 +454,9 @@ i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区
 - 0x1018: market.cpp/market2.cpp/market2_pf.cpp 均为 if(fid==0x1018){Double}else{VInt} 正确分支; Decode/EncodeCurrDelta 均裸8字节memcpy, delta_test通过. 判定无bug, 关闭.
 - 端序注记: IterateDomainsT 域头 memcpy 读fid/fsz, double亦memcpy, 全栈host小端自洽; 仅对自编自解成立, 对齐官方wire字节序是协议层另一议题(五档verify测不出).
 - verify5_v2: [D]/[V]/[SNAP]/[DBG]/[UNK] 加if(0)屏蔽, 输出仅truth/pkts两行; 重编需-msse4.1并链book/decode/delta/mirp/vint.cpp; 重跑compares=52464 err全0不变.
+
+## 2026-11-30 档位语义第1步: OrderBook 有序簿+单测
+- 协议(2026版P26-27) 0x1001: EventType '1'增/'2'改/'3'删, PriceLevel第几档; 变动事件序列为事务须按序处理, 处理完前超深度信息不能丢
+- 旧Book固定5槽按下标覆盖, 跨档插入删除丢档(真bug); verify5自洽因encode同为下标diff+synth固定5档
+- 新增 src/orderbook.h/.cpp: 可超N档有序簿, '1'加/'2'改/'3'删按价格定位, Publish取前5
+- tests/orderbook_move_test.cpp 全PASS; 旧Book未动, 第2步再改encode
