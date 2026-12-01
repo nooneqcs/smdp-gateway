@@ -481,3 +481,43 @@ i210 的 RX、TX 硬件时间戳都可用，可做同钟硬件差值（Rx-Rx 区
 - 结果(单核 -O2 -msse4.1,50轮中位): cyc/B=9.08, cyc/包=8636, ns/包=2878.7, pkt/s=34.7万, ~86cyc/域
 - 拆解: 解析内核4.34 + 簿更新4.74
 - 演进: OrderBook sort版17.87 → 有序5档簿9.08; unordered_map版31(簿查hash/cache miss假值)
+## 2026-12-01｜MIRP 解析（真实 i210 / DPDK rx_burst）定案
+
+### 结论
+真 i210 rx_burst 全解析：**3.033 cyc/B、2888 cyc/包、1.039M pps/核**（i5-7400@3.0、无 DDIO、锁频、单核）。
+每域 ≈ 28.9 cyc。相对最初逐域回调版 4.905 → **−38%**。
+
+### 环境 / 测量纪律（必须遵守，否则数字全飘）
+- CPU i5-7400，`cpupower frequency-set -g performance`，4 核稳定 3000MHz（max=3000，无睿频，与 TSC 3.0 对齐）；
+- 接收：`-l 2`（core2）；**发送必须 `taskset -c 0`**，否则抢占 core2 → cyc/B 虚高（曾见 8.05）；
+- 单播：`--dmac=98:b7:85:26:8b:4c`、`--dev=enp2s0`（Realtek r8168 发），i210(0000:01:00.0) 绑 vfio + IOMMU type1 + 大页 1024×2MB；
+- `cyc/B` 用 rdtsc 只夹内层解析循环（不含收包/轮询/free），是"纯解析"口径；
+- 进程级 perf 在 DPDK 低包率下被 rx_burst 空轮询淹没（63e9 cycles vs 解析 0.46e9），**不可用**；per-domain 统计要跑 pcap harness。
+
+### 数据管道
+`csv2mdrec.py`（时段映射 `h = hh if hh>=20 else hh+24`）→ `downsample500.py`（每合约每 500ms 取最后一笔）→ `bin2wire5_v7`（关 0x32 快照、`s.topic=1000`、`--dmac` 单播）→ `~/shfedata/20250303_inc.pcap`。
+产物：**159384 包 / 151,746,892 B，仅 TypeID=0x01 增量、无快照、TopicID=1000**。
+域分布：0x1001=72.9%；fs=5 44.7% / fs=6 53.8% / fs=7 1.4%；fs=5 run avg 2.25、fs=6 run avg 2.61（均碎）。
+
+### 优化链（真 i210、锁频绑核）
+| 版本 | 改动 | cyc/B |
+|---|---|---|
+| visitor + Decode* | 初始 | 4.905 |
+| bench3（手写 TLV + 0x1001 三字节快路） | 去掉回调/函数调用 | 3.211 |
+| bench7（+ rdv 2 字节快路） | fs=6 占 54% | ~3.15 |
+| **bench13（+ `__builtin_prefetch(p+128)`）** | 理论 128B≈L/cyc_per_B | **3.033** |
+
+pcap 连续池对照：fast 3.26 → fast4 3.07；net_pcap 热 mbuf 4.33（偏热，不作生产）。
+
+### 失败项（均更慢，已弃）
+fast4 一次性大改(3.82)、去边界检查(3.35)、合并校验累加(3.29)、对齐参数(3.60)、PGO(3.45)、`__builtin_expect`(3.39)、跨包交错 fast2/3(4.9/4.86)、SIMD（fs=5/6 run 都短，覆盖不足）。
+`-O3 -march=native` 也更差。
+
+### 瓶颈判断
+干净 pcap-harness perf：56.8 instr/域、8.7 branch/域、**0.54 branch-miss/域**、IPC 1.73。
+误预测 ≈ 0.54×17 ≈ 9 cyc/域 ≈ 30%；其余 ~70% 为 load/指令/VInt。
+变长 TLV 每域一次 fid 分派 → 每合约块结束必然误预测，属结构性；纯解析已到实操下限。
+
+### 产物文件
+`benchmark/harness_fast.cpp`(pcap 3.26)、`dpdk_parse_bench13.cpp`(最终 3.03)、`bench7/bench12/...`(实验)、`simd_feas.py`、`fsrun.py`。
+
