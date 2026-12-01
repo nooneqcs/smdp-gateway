@@ -79,3 +79,13 @@
 - 真实部署每主题有 A/B 两路组播（大厦通道/张江通道，主备切换），接入需按 `PacketNo` 去重。
 - 主题参数：1000=5 档/端口 21000，1001=1 档/端口 21001，0.5s 采样、延时 0s、单边。
 - 编解码示例基于规范 v1.10，规范已至 v1.22（新增 TAS/套利 ProductClass），解析 ProductClass 时以 v1.22 为准。
+
+## 9. 官方示例反向对拍（2026-12-01）
+用 `benchmark/verify_official_example.cpp` 把《编解码示例》v1.12 第 3.1.1 节“报单”示例的 40 字节 MIRP 报文直接喂给解析器：
+
+- Length=16、TopicID=1001 与示例一致；
+- 0x0003 → InstrumentNo=0、ChangeNo=1，与示例一致；
+- 0x1001 → EventType='1'(增加)、MDEntryType='0'(买)、PriceLevel=1、PriceOffset=0、Volume=1，与示例一致；
+- 结果 PASS。
+
+结论：格式锚双向闭环——构造的字节与官方示例同构，官方示例字节也能被本解析器逐字段正确解码。
