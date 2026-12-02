@@ -241,3 +241,17 @@ parse_cyc = 1.516 × bytes + 295.8 × packets，其中 packets = ceil(body/1208)
 
 对比单核：1.4 µs + 0.19 µs = 1.59 µs vs 双核 1.4 µs + 0.136 µs = 1.54 µs，净收益约 50 ns（3%），但尾延迟 9 µs。
 结论：单合约场景不值得上双核（收益 3%、尾部风险大）；模块保留，等全市场建簿或一份行情分发多消费者时启用。
+
+## 20. 单核 12B 定长事件接口（bench21，2026-12-02）
+解析输出改为 12B BookEvent{off,vol,side,op}，薄侧用 OrderBook::ApplyEvent(side,op,off,vol)。
+
+对比（同语料、单核）：
+| 路径 | cyc/event | cyc/包 | ns/包 |
+|---|---|---|---|
+| PriceLevelDelta[24]（bench19） | 80.1 | 194.8 | 64.9 |
+| BookEvent[24] 12B（bench21） | 71.7 | 174.1 | 58.0 |
+
+收益 −10.5%：结构从约 64B 压到 12B，事件数组占用从 1.5KB 降到 288B，构造与读写都更窄。
+折算 500ms tick：apply 155→139 ns，加读取 36 ns，③ 合计约 175 ns。
+
+结论：把「解析输出 BookEvent(12B) + ApplyEvent」定为标准接口；单核已得 10%，跨核时同一结构可直接入 ring，无需改动。
