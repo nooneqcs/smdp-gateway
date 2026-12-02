@@ -255,3 +255,16 @@ parse_cyc = 1.516 × bytes + 295.8 × packets，其中 packets = ceil(body/1208)
 折算 500ms tick：apply 155→139 ns，加读取 36 ns，③ 合计约 175 ns。
 
 结论：把「解析输出 BookEvent(12B) + ApplyEvent」定为标准接口；单核已得 10%，跨核时同一结构可直接入 ring，无需改动。
+
+## 21. 直接落定长 vs 先解后转（bench22，2026-12-02）
+对比两种写法：
+- bench21：DecodePriceLevelDelta 得到结构，再构造 12B BookEvent；
+- bench22：专用 DecodeBookEvent 直接读 VInt 写入 12B 结构（PriceLevel 消费后丢弃）。
+
+实测（同语料、单核、target=41）：
+| 路径 | cyc/event | cyc/包 | ns/包 |
+|---|---|---|---|
+| bench21 先解后转 | 71.7 | 174.1 | 58.0 |
+| bench22 直接落定长 | 71.6 | 173.0 | 57.7 |
+
+结论：性能相同，编译器已消除中间结构的开销。保持 bench21 写法（代码少、与现有 decode 路径一致）；仅在需要“解析输出唯一为定长结构”时再把 DecodeBookEvent 移入 decode.h。
