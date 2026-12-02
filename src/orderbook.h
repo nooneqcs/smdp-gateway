@@ -1,27 +1,57 @@
 #pragma once
 #include "decode.h"
 #include <cstdint>
-#include <vector>
-
 namespace smdp {
+struct OBLevel { double Price=0.0; int64_t Volume=0; };
+struct QL { int64_t off; int64_t vol; };
 
-struct OBLevel { double Price = 0.0; int64_t Volume = 0; };
-
-// 按协议语义维护的分价簿：bid 降序 / ask 升序，可临时超过 kDepth
-// （协议要求：处理完所有变动事件前，超出深度的信息不能丢），Publish 取前 kDepth。
 class OrderBook {
 public:
     static constexpr int kDepth = 5;
+    static constexpr int kCap   = 16;      // 可临时超 N 档，超出容量丢最远档
+
     OBLevel Bid[kDepth];
     OBLevel Ask[kDepth];
 
+    void SetCodec(double c,double t){ codec_=c; if(t>0) tick_=t; }
     void Clear();
-    void LoadSnapshot(const OBLevel& lv, char direction);                             // 0x0103
-    void ApplyDelta(const PriceLevelDelta& ev, double codecPrice, double priceTick);  // 0x1001
-    void Publish();
+    void LoadSnapshot(const OBLevel& lv, char direction);
+
+    inline void ApplyDelta(const PriceLevelDelta& ev,double codec,double tick){
+        codec_=codec; if(tick>0) tick_=tick;
+        const bool isBid = (ev.MDEntryType=='0');
+        QL* s = isBid?bid_:ask_;
+        int& n = isBid?bn_:an_;
+        const int64_t off = ev.PriceOffset;
+        int i=0;
+        if(isBid){ while(i<n && s[i].off>off) ++i; }
+        else     { while(i<n && s[i].off<off) ++i; }
+        if(i<n && s[i].off==off){                 // 命中该档
+            if(ev.EventType=='3'){ for(int k=i;k<n-1;++k) s[k]=s[k+1]; --n; }
+            else s[i].vol=ev.Volume;
+            return;
+        }
+        if(ev.EventType=='3') return;             // 删不存在的档：忽略
+        if(n>=kCap){                              // 满了：丢最远一档
+            if(i>=kCap-1) return;
+            --n;
+        }
+        for(int k=n;k>i;--k) s[k]=s[k-1];
+        s[i]=QL{off,ev.Volume};
+        ++n;
+    }
+
+    inline void Publish(){
+        const double c=codec_, t=tick_;
+        for(int i=0;i<kDepth;++i){
+            Bid[i] = (i<bn_)? OBLevel{c+bid_[i].off*t, bid_[i].vol} : OBLevel{0,0};
+            Ask[i] = (i<an_)? OBLevel{c+ask_[i].off*t, ask_[i].vol} : OBLevel{0,0};
+        }
+    }
 
 private:
-    std::vector<OBLevel> bid_, ask_;
+    QL bid_[kCap]{}; int bn_=0;
+    QL ask_[kCap]{}; int an_=0;
+    double codec_=0.0, tick_=0.01;
 };
-
-} // namespace smdp
+}
