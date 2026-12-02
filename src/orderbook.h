@@ -47,6 +47,24 @@ public:
     inline QL TopBid(int i) const { return bid_[i]; }
     inline QL TopAsk(int i) const { return ask_[i]; }
 
+    // 整数事件接口（供定长事件消费方使用）
+    inline void ApplyEvent(int8_t side,int8_t op,int64_t off,int64_t vol){
+        const bool isBid=(side==0);
+        QL* s=isBid?bid_:ask_; int& n=isBid?bn_:an_;
+        int i=0;
+        if(isBid){ while(i<n && s[i].off>off) ++i; }
+        else     { while(i<n && s[i].off<off) ++i; }
+        if(i<n && s[i].off==off){
+            if(op==3){ for(int k=i;k<n-1;++k) s[k]=s[k+1]; --n; }
+            else s[i].vol=vol;
+            return;
+        }
+        if(op==3) return;
+        if(n>=kCap){ if(i>=kCap-1) return; --n; }
+        for(int k=n;k>i;--k) s[k]=s[k-1];
+        s[i]=QL{off,vol}; ++n;
+    }
+
     inline void Publish(){
         const double c=codec_, t=tick_;
         for(int i=0;i<kDepth;++i){
