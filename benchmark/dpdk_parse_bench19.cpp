@@ -45,7 +45,7 @@ int main(int argc,char**argv){
     FeedAssembler fa; fa.set_topic(1000);
     OrderBook ob; ob.SetCodec(0.0,1.0);
     uint64_t cyc=0,bytes=0,npkt=0;
-    uint64_t t_apply=0,t_pub=0,ev_n=0,tick_n=0,tick_ev=0,ticks_with=0;
+    uint64_t t_apply=0,t_pub=0,ev_n=0,tick_n=0,tick_ev=0,ticks_with=0,book_sink=0;
     double t0=(double)rte_rdtsc_precise()/hz,last=t0;
     while(1){
         double now=(double)rte_rdtsc_precise()/hz;
@@ -88,7 +88,13 @@ int main(int argc,char**argv){
                     ev_n+=ne; tick_ev+=ne; ne=0;
                 }
                 if(end){
-                    uint64_t a=rte_rdtsc_precise(); ob.Publish(); t_pub+=rte_rdtsc_precise()-a;
+                    uint64_t a=rte_rdtsc_precise();
+                    uint64_t bs=0;
+                    int bd=ob.DepthBid(), ad=ob.DepthAsk();
+                    for(int k=0;k<bd && k<5;++k){ QL q=ob.TopBid(k); bs+=(uint64_t)(q.off*131+q.vol); }
+                    for(int k=0;k<ad && k<5;++k){ QL q=ob.TopAsk(k); bs+=(uint64_t)(q.off*131+q.vol); }
+                    book_sink^=bs;
+                    t_pub+=rte_rdtsc_precise()-a;
                     ++tick_n; if(tick_ev){ ++ticks_with; tick_ev=0; }
                 }
             });
@@ -107,11 +113,13 @@ int main(int argc,char**argv){
         tick_n?(double)t_apply/tick_n:0.0,
         tick_n?(double)t_pub/tick_n:0.0,
         tick_n?(double)t_apply/tick_n/hz*1e9:0.0);
+    ob.Publish();                 // 仅用于最终可读输出
     int bad=0;
     for(int i=1;i<OrderBook::kDepth;i++){
         if(ob.Bid[i].Volume && ob.Bid[i-1].Volume && ob.Bid[i].Price>=ob.Bid[i-1].Price) bad++;
         if(ob.Ask[i].Volume && ob.Ask[i-1].Volume && ob.Ask[i].Price<=ob.Ask[i-1].Price) bad++;
     }
+    printf("book_sink=%llu\n",(unsigned long long)book_sink);
     printf("top5 bid:"); for(int i=0;i<OrderBook::kDepth;i++) printf(" %.0f/%lld",ob.Bid[i].Price,(long long)ob.Bid[i].Volume);
     printf("\ntop5 ask:"); for(int i=0;i<OrderBook::kDepth;i++) printf(" %.0f/%lld",ob.Ask[i].Price,(long long)ob.Ask[i].Volume);
     printf("\norder_check=%s\n", bad?"BAD":"OK");

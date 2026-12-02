@@ -41,6 +41,12 @@ public:
         ++n;
     }
 
+    // 整数档位访问：消费方自行用 codec_ + off*tick_ 换算价格
+    inline int DepthBid() const { return bn_; }
+    inline int DepthAsk() const { return an_; }
+    inline QL TopBid(int i) const { return bid_[i]; }
+    inline QL TopAsk(int i) const { return ask_[i]; }
+
     inline void Publish(){
         const double c=codec_, t=tick_;
         for(int i=0;i<kDepth;++i){
