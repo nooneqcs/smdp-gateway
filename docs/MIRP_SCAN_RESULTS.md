@@ -198,3 +198,19 @@ parse_cyc = 1.516 × bytes + 295.8 × packets，其中 packets = ceil(body/1208)
 软件内合计：①+② ≈1.4 µs + ③ ≈0.33 µs ≈ 1.7 µs/tick（不含策略、风控、编码、发送）。
 
 已知优化点（后续）：cyc/event 148 偏高，有序簿的 vector 插入是 O(n) memmove + 可能每事件重排；可改为定长 12 槽数组 + 二分插入，预计可降到 50–80 cyc/event。
+
+## 17. 建簿实现优化与干净口径（2026-12-02）
+改动（src/orderbook.h/.cpp）：
+- vector → 定长槽数组（kCap=16，可临时超 N 档，超出丢最远档）；
+- 排序键用整数 PriceOffset，价格只在 Publish() 换算；
+- ApplyDelta/Publish 移入头文件内联，单次扫描定位（同时判命中与插入点）；
+- 测试 tests/orderbook_move_test.cpp 按真实 API 重写（每次操作后调用 Publish），原先的版本误以为 LoadSnapshot 会直接写 Bid/Ask，早已与实现不符。
+
+干净测量（去掉每事件两次 rdtsc 的污染，改为每报文打一次点、事件先攒成定长数组再统一 apply）：
+- cyc/event = 82.9（27.6 ns）
+- cyc/tick_apply = 201.6（67.2 ns，按报文平均）
+- cyc/tick_pub = 119.4（39.8 ns）
+- 折算 500ms 切片（5.8 事件）：约 200 ns/tick
+
+修正：此前记录的 330 ns/tick 系测量噪声所致，作废。
+软件内合计：①+② ≈1.4 µs + ③ ≈0.2 µs ≈ 1.6 µs/tick（不含策略、风控、编码、发送）。

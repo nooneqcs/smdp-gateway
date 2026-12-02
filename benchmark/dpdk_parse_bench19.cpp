@@ -69,6 +69,7 @@ int main(int argc,char**argv){
             bool cur=false;
             fa.push_parsed(mh,d+u+8,(uint32_t)ml,[&](const uint8_t* pkt,uint32_t alen,bool end,int64_t){
                 const uint8_t* p=pkt+sizeof(MirpHeader); const uint8_t* e=p+alen-sizeof(MirpHeader);
+                PriceLevelDelta evs[24]; int ne=0;
                 cur=false;
                 while(p+4<=e){
                     uint16_t fid; int16_t fs; memcpy(&fid,p,2); memcpy(&fs,p+2,2);
@@ -76,12 +77,15 @@ int main(int argc,char**argv){
                     const uint8_t* b=p+4; p=b+fs; if(p>e) break;
                     if(fid==0x0003){ const uint8_t* q=b; int64_t ino=rdv(q); cur=(ino==(int64_t)g_target); }
                     else if(cur && fid==0x1001){
-                        PriceLevelDelta ev; DomainRef dr{fid,fs,b};
-                        if(DecodePriceLevelDelta(dr,ev)>=0){
-                            uint64_t a=rte_rdtsc_precise(); ob.ApplyDelta(ev,0.0,1.0); t_apply+=rte_rdtsc_precise()-a;
-                            ++ev_n; ++tick_ev;
-                        }
+                        PriceLevelDelta ev; DomainRef dr{(int16_t)fid,fs,b};
+                        if(DecodePriceLevelDelta(dr,ev)>=0 && ne<24) evs[ne++]=ev;
                     }
+                }
+                if(ne){
+                    uint64_t a=rte_rdtsc_precise();
+                    for(int k=0;k<ne;++k) ob.ApplyDelta(evs[k],0.0,1.0);
+                    t_apply+=rte_rdtsc_precise()-a;
+                    ev_n+=ne; tick_ev+=ne; ne=0;
                 }
                 if(end){
                     uint64_t a=rte_rdtsc_precise(); ob.Publish(); t_pub+=rte_rdtsc_precise()-a;
