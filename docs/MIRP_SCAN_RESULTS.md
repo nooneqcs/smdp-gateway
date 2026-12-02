@@ -268,3 +268,17 @@ parse_cyc = 1.516 × bytes + 295.8 × packets，其中 packets = ceil(body/1208)
 | bench22 直接落定长 | 71.6 | 173.0 | 57.7 |
 
 结论：性能相同，编译器已消除中间结构的开销。保持 bench21 写法（代码少、与现有 decode 路径一致）；仅在需要“解析输出唯一为定长结构”时再把 DecodeBookEvent 移入 decode.h。
+
+## 22. 交易侧软件骨架（2026-12-02）
+模块 src/trade.h：
+- OrderIntent（16B 定长：ino/px_tick/vol/side/type/tif）、OrderReport（回报）；
+- 预风控 RiskCheck：单笔量、价格带宽（相对参考价）、持仓上限、每秒单数（tsc 窗口）；
+- 本地订单簿 Oms：CAP=1024，单号分配/查找/回报更新；
+- EncodeOrder：示意编码（真实落地由 CTP ReqOrderInsert 或 NGES 编码替换）；
+- IOrderSender 抽象，便于替换 CTP / NGES / 模拟器。
+
+微基准（benchmark/bench_trade.cpp，500 万单，lfence 串行化）：
+- 风控 + 编码 + OMS 登记 + 发送 ≈ 2–4 cycle/单 ≈ 1 ns/单。
+说明：该量级已到指令分辨率极限，编译器会折叠/强度削减，数字只作量级参考。
+
+结论：交易侧软件成本（intent→风控→编码→入队）约 1–2 ns/单，对 1.5 µs 的 tick 延迟可忽略；真实延迟来自柜台 API 调用与网络往返。
