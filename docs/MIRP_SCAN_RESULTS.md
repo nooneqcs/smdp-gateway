@@ -161,3 +161,25 @@ parse_cyc = 1.516 × bytes + 295.8 × packets，其中 packets = ceil(body/1208)
 1. 统计相邻 `0x0003` 块的 InstrumentNo 单调率；
 2. 统计包内块序列与上述表序的一致率；
 3. 按结果启用：单调率 > 95% → EARLY=1（−16%）；80–95% → EARLY=5（−13%，方向自适应）；< 80% → 关闭早停，口径退回扫描基线（1.83 cyc/B、577 ns/包、1.4 µs/tick）。
+
+## 15. 收包与去重模块（feed_assembler，2026-12-02）
+模块：src/feed_assembler.h
+- A/B 双路按 PacketNo 去重；报文号连续性 + 64 槽乱序窗口（缓存时拷贝，避免调用方内存失效）；
+- Flag&0x10 判定消息边界，回调给出 msg_end，供策略判定一个 tick 是否完整；
+- 跳号统计（gap_events/lost）、心跳（TypeID=0x00，不参与编号）、CenterChangeNo 变化上报、TopicID 过滤；
+- 提供 push()（内部解头）与 push_parsed()（调用方已解头时复用）两个入口。
+
+验证：
+1) tests/feed_assembler_test.cpp：8 组用例（顺序/重复/乱序/跳号/心跳/切中心/跨包消息/主题过滤）ALL PASS；
+2) tests/fa_pcap_test.cpp：同进程离线回放 plain 与 dup+reorder（每 3 包插 1 个 A/B 副本、每 7 对换序）：
+   emitted 均为 159,384、bytes 151,746,892、ticks 159,384、nonmono=0、sink 完全相同 → PASS；重复包丢弃 49,149 个。
+
+过程中修掉的两个真 bug：
+- 乱序缓存最初只存 body 指针，而 mbuf 每轮释放 → 悬垂指针导致解析死循环；改为拷贝进槽；
+- emit 最初只给域体（去掉 24B 头），下游 parse 需要完整报文 → 改为 emit 整包，并加 push_parsed 避免重复解头。
+
+性能（i210/DPDK，新语料 20250303_inc.pcap）：
+- bench17 全走：1.8511 cyc/B
+- bench18（装配器 + 全走）：1.7946 cyc/B，开销在噪声内。
+
+注意：合成语料关闭了快照包，PacketNo 存在跳号，直接喂装配器会被判定为丢包/乱序；测试前需用 /tmp/mkcorpus.py 把 PacketNo 重排为 1..N（可叠加 A/B 副本与换序）。
