@@ -183,3 +183,18 @@ parse_cyc = 1.516 × bytes + 295.8 × packets，其中 packets = ceil(body/1208)
 - bench18（装配器 + 全走）：1.7946 cyc/B，开销在噪声内。
 
 注意：合成语料关闭了快照包，PacketNo 存在跳号，直接喂装配器会被判定为丢包/乱序；测试前需用 /tmp/mkcorpus.py 把 PacketNo 重排为 1..N（可叠加 A/B 副本与换序）。
+
+## 16. 单合约建簿接入（bench19，2026-12-02）
+链路：rx → feed_assembler → 解析 → 0x1001 事件按序 apply 到 OrderBook → msg_end 时 Publish。
+说明：增量流无快照，拿不到 codec/priceTick，测试用 codec=0、tick=1，价格即 PriceOffset（排序性质一致，仅差仿射变换）。
+
+实测（i210/DPDK，/tmp/plain.pcap，target=41，140,146 包）：
+- 目标合约 0x1001 事件 340,773 个，2.43 事件/报文；
+- cyc/event = 148.4（49.5 ns）——插入有序簿的成本；
+- Publish = 128.9 cyc（43.0 ns）/次；
+- 终态 bid 115–119 / ask 121–124，order_check=OK。
+
+折算到真实 500ms 切片（2.4 包/切片、约 5.8 事件/切片）：建簿约 330 ns/tick。
+软件内合计：①+② ≈1.4 µs + ③ ≈0.33 µs ≈ 1.7 µs/tick（不含策略、风控、编码、发送）。
+
+已知优化点（后续）：cyc/event 148 偏高，有序簿的 vector 插入是 O(n) memmove + 可能每事件重排；可改为定长 12 槽数组 + 二分插入，预计可降到 50–80 cyc/event。
