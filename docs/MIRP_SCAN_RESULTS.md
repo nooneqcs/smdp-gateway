@@ -282,3 +282,16 @@ parse_cyc = 1.516 × bytes + 295.8 × packets，其中 packets = ceil(body/1208)
 说明：该量级已到指令分辨率极限，编译器会折叠/强度削减，数字只作量级参考。
 
 结论：交易侧软件成本（intent→风控→编码→入队）约 1–2 ns/单，对 1.5 µs 的 tick 延迟可忽略；真实延迟来自柜台 API 调用与网络往返。
+
+## 23. 派生 + 策略 + 交易尾部接入（bench23，2026-12-02）
+新增：
+- src/derived.h：从 top-N 算 b1/a1/spread/mid2/microprice/imbalance（全整数）；
+- src/strategy.h：占位做市规则（盘口不平衡超阈值时同向挂 1 手，受持仓上限约束），可整体替换；
+- bench23：③ 建簿后，在 tick 末尾依次执行 派生→策略→风控→编码→OMS→发送(mock)。
+
+实测（i210/DPDK，/tmp/plain.pcap，target=41，127,743 tick）：
+- ③ apply 168.9 cyc/包 = 56.3 ns；
+- tick 尾部（④⑤⑥⑦⑧）167.9 cyc = 56.0 ns（含两次 rdtsc 约 20 ns，真实约 36 ns）；
+- 产出 14,000 单（约 11% 的 tick 触发），tx 与 orders 一致；order_check=OK。
+
+折算 500ms tick（2.4 包）：解析 1.40 µs + 建簿 0.135 µs + 尾部 0.086–0.134 µs ≈ 1.62–1.67 µs。
