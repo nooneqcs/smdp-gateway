@@ -6,6 +6,7 @@
 #include <rte_ethdev.h>
 #include <rte_mbuf.h>
 #include <rte_cycles.h>
+#include <immintrin.h>
 #include "mirp.h"
 #ifndef PF
 #define PF 256
@@ -33,7 +34,7 @@ static inline int64_t rdv(const uint8_t*& q){
 }
 struct BookEvent { int32_t off; int32_t vol; int8_t side; int8_t op; int16_t pad; };
 static uint32_t g_target=0; static int g_mode=0;
-static uint8_t g_tgt_b0=0;
+static uint8_t g_tgt_b0=0; static uint32_t g_tgt_pfx=0; static int g_tgt_plen=0;
 
 template<int MODE>
 __attribute__((always_inline)) static inline int ScanOnce(const uint8_t* body,uint32_t blen,bool* found,BookEvent* evs,int cap){
@@ -77,9 +78,9 @@ __attribute__((always_inline)) static inline int ScanOnce(const uint8_t* body,ui
 }
 
 
-template<int MODE, class APPLY>
+template<int MODE, class APPLY, int PLEN>
 __attribute__((always_inline)) static inline int ScanApply(
-    const uint8_t* body, uint32_t blen, bool* found, APPLY&& apply){
+    const uint8_t* body, uint32_t blen, bool* found, APPLY apply){
     *found=false; int ne=0; bool hit=false;
     int dir=0; bool hp=false; int64_t prev=0;
     const uint8_t* p=body; const uint8_t* e=body+blen;
@@ -89,6 +90,25 @@ __attribute__((always_inline)) static inline int ScanApply(
         uint16_t fid=(uint16_t)_w; int16_t fs=(int16_t)(_w>>16);
         if(fs<=0) break;
         const uint8_t* b=p+4; p=b+fs; if(p>e) break;
+        if(MODE==0 && PLEN>0){
+            const bool _is_hdr=(fid==0x0003);
+            unsigned _got=(unsigned)b[0];
+            if(PLEN==2 && fs>=2) _got |= ((unsigned)b[1])<<8;
+            const unsigned _mask = (PLEN==1)?0xFFu:0xFFFFu;
+            const bool _is_tgt = _is_hdr & ((_got & _mask)==((unsigned)g_tgt_pfx & _mask));
+            hit = _is_tgt | (hit & !_is_hdr);
+            *found = *found | _is_tgt;
+            if(hit & (fid==0x1001)){
+                if(b+2>e) break;
+                int side=(b[1]=='0')?0:1;
+                int op=(b[0]=='1')?1:((b[0]=='2')?2:3);
+                const uint8_t* q=b+2;
+                (void)rdv(q); int32_t off=(int32_t)rdv(q); int32_t vol=(int32_t)rdv(q);
+                apply(side,op,off,vol); ++ne;
+            }
+            continue;
+        }
+
         if(fid==0x0003){
             const uint8_t* q=b;
             if(MODE==0 && *q != g_tgt_b0){ hit=false; continue; }
@@ -120,6 +140,42 @@ __attribute__((always_inline)) static inline int ScanApply(
     return ne;
 }
 
+
+static inline int16_t rds16(const uint8_t*p){return (int16_t)(uint16_t)(p[0]|(p[1]<<8));}
+static inline int tgt_find_simd(const uint8_t*b,int L,uint8_t pf){
+  int base=0;
+  const __m256i c03=_mm256_set1_epi8(3),c00=_mm256_set1_epi8(0),c1=_mm256_set1_epi8(1),c11=_mm256_set1_epi8(11),cpf=_mm256_set1_epi8((char)pf);
+  for(;base+32<=L;base+=28){
+    __m256i v=_mm256_loadu_si256((const __m256i*)(b+base));
+    unsigned mA=(unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v,c03));
+    unsigned mB=(unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v,c00));
+    __m256i inr=_mm256_and_si256(_mm256_cmpeq_epi8(_mm256_max_epu8(v,c1),v),_mm256_cmpeq_epi8(_mm256_min_epu8(v,c11),v));
+    unsigned mC=(unsigned)_mm256_movemask_epi8(inr);
+    unsigned mE=(unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v,cpf));
+    unsigned mask=mA&(mB>>1)&(mC>>2)&(mB>>3)&(mE>>4); mask&=0x0FFFFFFFu;
+    if(mask)return base+__builtin_ctz(mask);
+  }
+  for(int k=base;k+5<=L;k++) if(b[k]==3&&b[k+1]==0&&b[k+2]>=1&&b[k+2]<=11&&b[k+3]==0&&b[k+4]==pf)return k;
+  return -1;
+}
+template<class APPLY>
+__attribute__((always_inline)) static inline int ScanApplyTgt(const uint8_t* body,uint32_t blen,bool* found,APPLY apply){
+  *found=false;int L=(int)blen;if(L<64)return -1;
+  uint8_t pf=(uint8_t)(g_tgt_pfx&0xFF); int t=tgt_find_simd(body,L,pf);
+  if(t<0)return 0; *found=true;
+  int ne=0;const uint8_t* e=body+blen;const uint8_t* p=body+t;{int16_t fs=rds16(p+2);p=p+4+fs;}
+  while(p+4<=e){
+#ifdef PFBLOCK
+    __builtin_prefetch(p+PF,0,1);
+#endif
+    uint32_t w;memcpy(&w,p,4);uint16_t fid=(uint16_t)w;int16_t fs=(int16_t)(w>>16);
+    if(fs<=0)break;const uint8_t* bb=p+4;p=bb+fs;if(p>e)break;
+    if(fid==0x0003)break;
+    if(fid==0x1001){if(bb+2>e)break;int side=(bb[1]=='0')?0:1;int op=(bb[0]=='1')?1:((bb[0]=='2')?2:3);
+      const uint8_t* q=bb+2;(void)rdv(q);int32_t off=(int32_t)rdv(q);int32_t vol=(int32_t)rdv(q);apply(side,op,off,vol);++ne;}}
+  return ne;
+}
+
 #define BURST 32
 static volatile uint64_t g_sink=0;
 struct Tx : IOrderSender { uint64_t n=0; int Send(const uint8_t*,int) override { ++n; return 0; } };
@@ -128,7 +184,10 @@ int main(int argc,char**argv){
     const char* te=getenv("TARGET"); if(te) g_target=(uint32_t)strtoul(te,0,10);
     const char* em=getenv("EARLY");  if(em) g_mode=atoi(em);
     { uint64_t _zz=((uint64_t)g_target<<1) ^ (uint64_t)((int64_t)g_target>>63);
-      uint8_t _b=(uint8_t)(_zz & 0x7f); if(_zz>=0x80) _b|=0x80; g_tgt_b0=_b; }
+      uint8_t _b=(uint8_t)(_zz & 0x7f); if(_zz>=0x80) _b|=0x80; g_tgt_b0=_b;
+      if(_zz<0x80u){ g_tgt_pfx=(uint32_t)(_zz&0x7f); g_tgt_plen=1; }
+      else if(_zz<0x4000u){ g_tgt_pfx=(uint32_t)((_zz&0x7f)|0x80u) | (((uint32_t)((_zz>>7)&0x7f))<<8); g_tgt_plen=2; }
+      else { g_tgt_pfx=0; g_tgt_plen=0; } }
     int rc=rte_eal_init(argc,argv); if(rc<0) rte_exit(EXIT_FAILURE,"eal\n");
     if(rte_eth_dev_count_avail()==0) rte_exit(EXIT_FAILURE,"no ethdev port\n");
     struct rte_mempool* mp=rte_pktmbuf_pool_create("MB",8191,256,0,RTE_MBUF_DEFAULT_BUF_SIZE,rte_socket_id());
@@ -149,25 +208,20 @@ int main(int argc,char**argv){
     uint8_t obuf[64];
     FixedRing<2048> fixring; uint64_t fixseq=0;
     uint64_t cyc=0,bytes=0,npkt=0,ticks=0,ev_n=0,orders=0;
-    auto consume_fixed = [&](){
-        FixedTick ft;
-        while(fixring.pop(ft)){
-            if(!(ft.flags & 1)) continue;
-            Derived& dv = ft.dv;
-            OrderIntent ints[2];
-            int nn = OnTick(dv, scfg, sst, ints);
-            for(int k=0;k<nn;++k){
-                ints[k].ino = (int32_t)ft.ino;
-                if(RiskCheck(ints[k], dv.mid2>>1, rlim, rstate,
-                             (uint32_t)rte_rdtsc(), 3000000000u) == RISK_OK){
-                    int ln = EncodeOrder(ints[k], obuf);
-                    oms.New(ints[k]);
-                    tx.Send(obuf, ln);
-                    ++orders;
-                }
+    auto process_tick = [&](Derived& dv){
+        OrderIntent ints[2];
+        int nn = OnTick(dv, scfg, sst, ints);
+        for(int k=0;k<nn;++k){
+            ints[k].ino = (int32_t)g_target;
+            if(RiskCheck(ints[k], dv.mid2>>1, rlim, rstate,
+                         (uint32_t)rte_rdtsc(), 3000000000u) == RISK_OK){
+                int ln = EncodeOrder(ints[k], obuf);
+                oms.New(ints[k]);
+                tx.Send(obuf, ln);
+                ++orders;
             }
-            g_sink ^= (uint64_t)dv.imb;
         }
+        g_sink ^= (uint64_t)dv.imb;
     };
     double t0=(double)rte_rdtsc_precise()/hz,last=t0;
     while(1){
@@ -179,6 +233,7 @@ int main(int argc,char**argv){
         if(!nb) continue;
         last=now;
         uint64_t c0=rte_rdtsc_precise();
+        for(uint16_t j=0;j<nb;j++){const uint8_t*_bp=(const uint8_t*)rte_pktmbuf_mtod(mb[j],void*);uint16_t _bl=mb[j]->data_len;for(uint16_t _q=0;_q<_bl;_q+=64) rte_prefetch1(_bp+_q);}
         for(uint16_t i=0;i<nb;i++){
             if(i+1<nb) rte_prefetch0(rte_pktmbuf_mtod(mb[i+1],void*));
             uint8_t* d=rte_pktmbuf_mtod(mb[i],uint8_t*); uint16_t len=mb[i]->data_len;
@@ -194,23 +249,23 @@ int main(int argc,char**argv){
                 BookEvent evs[24]; bool found=false; int ne;
                 auto _ap=[&](int side,int op,int off,int vol){ ob.ApplyEvent(side,op,off,vol); };
                 if(g_mode==5){
-                    ne=ScanApply<5>(body,blen,&found,_ap);
-                    if(!found) ne=ScanApply<0>(body,blen,&found,_ap);
+                    ne=ScanApply<5,decltype(_ap),0>(body,blen,&found,_ap);
+                    if(!found) ne=ScanApply<0,decltype(_ap),0>(body,blen,&found,_ap);
+                } else if(g_tgt_plen==1){
+                    {int r=ScanApplyTgt<decltype(_ap)>(body,blen,&found,_ap);
+                     ne=(r<0)?ScanApply<0,decltype(_ap),1>(body,blen,&found,_ap):r;}
+                } else if(g_tgt_plen==2){
+                    ne=ScanApply<0,decltype(_ap),2>(body,blen,&found,_ap);
                 } else {
-                    ne=ScanApply<0>(body,blen,&found,_ap);
+                    ne=ScanApply<0,decltype(_ap),0>(body,blen,&found,_ap);
                 }
                 ev_n+=(uint64_t)ne;
                 if(end){
                     ++ticks;
                     if(!ne) return;                       // dirty-skip
-                    FixedTick ft{};
-                    ft.ts_ns=(uint64_t)((double)rte_rdtsc()*1e9/(double)hz);
-                    ft.ino=g_target;
-                    ft.seq=++fixseq;
-                    ft.flags=1;
-                    ComputeDerived(ob, ft.dv);
-                    while(!fixring.push(ft)) {}
-                    consume_fixed();
+                    Derived dv{};
+                    ComputeDerived(ob, dv);
+                    process_tick(dv);
                 }
             });
             bytes+=ml; ++npkt;

@@ -140,3 +140,13 @@ A 净折算：**解析 ≈1.15、全链路 ≈1.22 µs/tick**（对外口径；1
 - 主测量源码：`benchmark/dpdk_parse_bench26_caliber.cpp`（含 PCT 分位、tcarry 修正、
   g_parse/g_strat 打点）。A/B 开关见各变体：NOAPPLY / NOCOMPUTE / NOPUSH / NOCHK / NOBURSTPF / FB / PFN。
 - 授权数据 `~/shfedata` 不入仓。
+
+## 全链路补整包预取 + 分位（2026-12-06）
+
+- bench25 原本**没有整包预取**（仅 `prefetch0` 下一包首行，nb=1 时不生效）。
+  补上每包 15 条 `rte_prefetch1` 后：**0.977 → 0.728 µs/tick（−25.5%）**，
+  4 轮 `pkts=159384 / ev=379152 / orders=17507` 完全一致。
+- **全链路**（收包后→编码→OMS→发送调用，发送为桩）：
+  **mean 0.73 / p50 0.72 / p99 1.31 / p999 1.55 µs/tick**（n=66,410）
+- **纯解析**（AVX2 定位目标块）：mean 0.32 / p50 0.31 / p99 0.69 µs/tick
+- 优化路径：逐域 1.29 → SIMD 0.99 → 去环直调 0.97 → **整包预取 0.73（累计 −43%）**
