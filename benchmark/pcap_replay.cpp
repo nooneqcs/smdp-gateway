@@ -10,8 +10,9 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 int main(int argc,char**argv){
-    if(argc<3){printf("usage: %s file.pcap dev [rate=0]\n",argv[0]);return 1;}
+    if(argc<3){printf("usage: %s file.pcap dev [rate=0] [tickgap_us=0]\n",argv[0]);return 1;}
     const char* dev=argv[2]; double rate=argc>3?atof(argv[3]):0;
+    uint64_t tickgap=argc>4?strtoull(argv[4],nullptr,10):0; uint64_t maxticks=argc>5?strtoull(argv[5],nullptr,10):0; long ticks_sent=0;
     FILE* f=fopen(argv[1],"rb"); if(!f){perror("open");return 1;}
     uint8_t gh[24]; if(fread(gh,24,1,f)!=1){printf("bad pcap\n");return 1;}
     uint32_t net; memcpy(&net,gh+20,4);
@@ -32,10 +33,16 @@ int main(int argc,char**argv){
         if(eth){ memcpy(frame,buf,incl); fl=incl; }
         else { memcpy(frame,dmac,6); memcpy(frame+6,smac,6); frame[12]=0x08; frame[13]=0x00; memcpy(frame+14,buf,incl); fl=14+incl; }
         if(first){ printf("net=%u first4=%02x%02x%02x%02x eth_hdr=%d len=%zu\n",net,buf[0],buf[1],buf[2],buf[3],(int)eth,fl); first=false; }
-        sendto(fd,frame,fl,0,(sockaddr*)&sll,sizeof sll); ++sent;
+        { int off=-1;
+          if(eth){ if(incl>=42){ int ihl=(buf[14]&0x0f)*4; off=14+ihl+8; } }
+          else   { if(incl>=28){ int ihl=(buf[0]&0x0f)*4; off=ihl+8; } }
+          sendto(fd,frame,fl,0,(sockaddr*)&sll,sizeof sll); ++sent;
+          if(off>0 && (uint32_t)off<incl && (buf[off]&0x10)==0){ ++ticks_sent;
+              if(tickgap) usleep(tickgap); } }
+        if(maxticks && (uint64_t)ticks_sent>=maxticks) break;
         if(interval){ next.tv_nsec+=interval; if(next.tv_nsec>=1000000000){next.tv_sec++;next.tv_nsec-=1000000000;}
             clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&next,nullptr); }
     }
-    printf("sent=%ld network=%u\n",sent,net);
+    printf("sent=%ld network=%u ticks=%ld tickgap=%llu\n",sent,net,ticks_sent,(unsigned long long)tickgap);
     return 0;
 }

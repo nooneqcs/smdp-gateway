@@ -93,3 +93,50 @@ A 净折算：**解析 ≈1.15、全链路 ≈1.22 µs/tick**（对外口径；1
 - 2026-12-04：记录 r114–r118 证伪（NTA / XPKT / -O3 -march / PGO）与 ABBA 方法学；预取线与编译线关闭。
 - 2026-12-05：PFX 去分支，全链路 1.5055→1.3402（−10.98%），逐包等价 mism=0；更正「0x0003 分支结构性无解」的旧结论。
 - 2026-12-05：PFX2（1/2 字节前缀）全链路 1.5320→1.2830（−16.25%），41/100 逐包等价 mism=0；A 净 解析≈1.15/全链路≈1.22。
+
+## per-tick 软件处理段延迟定案（2026-12-06）
+
+### 口径
+- 窗口：`c0`（rte_eth_rx_burst 返回后）→ `c1`（consume_fixed 后、mbuf_free 前）。
+- 含：包校验 + 预取 + MIRP 头 + 纯解析 + 建簿 + ComputeDerived + fixring.push + 策略。
+- 不含：网卡 DMA、rx_burst/轮询、mbuf_free、真实报单发送（tx.Send 仍是 stub）。
+- `us/tick = cyc/hz/ticks`（直接除；不再用 938B/包 常数折算）。
+
+### 环境与到达模式（实测）
+- i5-7400 + i210 千兆，performance governor，3.00GHz，无 DDIO。
+- **每包 1.001 次 rx_burst**（NB1=1382, NB2=2 / 1384 包）：1KB 包在 1G 线上占 8.2µs，
+  空轮询 45.4ns/次（22.02 次/µs），物理上不可能攒批。
+- 语料 plain24.pcap 全量 159,384 包；target=41 包级出现率 40.4%，tick 出单率 27.7%。
+
+### 主数（8k 均匀、全语料、performance，多轮 0.83±0.01）
+| 项 | µs/tick |
+|---|---|
+| **合计** | **0.83** |
+
+分解（A/B 实测，同一二进制族，求和自洽）：
+| 环节 | µs/tick | 测量方法 |
+|---|---|---|
+| burst 整包预取 | 0.09 | v_pct2 − v_c0b（c0 位置差） |
+| 包校验（以太网/IP/UDP/长度） | 0.02 | -DNOCHK |
+| MIRP 头（24B 拷贝） | 0.05 | inline memcpy 迁移量 |
+| 循环 + mbuf 冷读 | 0.19 | -DNOCB 作差（= 2.4 × 80ns） |
+| 纯解析（SIMD 早停，不含建簿） | 0.32 | parse 0.413 − 建簿 0.089 |
+| 建簿 ApplyEvent | 0.089 | -DNOAPPLY（46 cyc/事件，5.8 事件/tick） |
+| ComputeDerived | 0.02 | -DNOCOMPUTE |
+| fixring.push | 0.05 | -DNOPUSH（上限，含可能被 DCE 的项） |
+| 策略 consume_fixed | 0.014 | g_strat |
+
+### 正确性
+`segchk2 plain24.pcap`：158,529 包逐包事件内容哈希 mismatch = 0。
+
+### 作废记录（勿引用）
+- **1.6 µs/tick**：来自 skip 30000 的低活跃段（出单率 9.5%）。该段大多数包不含 target，
+  必须扫完整包才能确认"没有"，解析被拖到 1.18。不代表语料平均，作废。
+- 20k(0.76) 与 8k(0.83) 的差：发流密度导致，非生产口径。
+- "burst 预取进 L2" 是方案名，不是实测结论；无 DDIO，每包首次访问仍是 DRAM 冷读。
+
+### 复现
+- `benchmark/pcap_replay.cpp`：支持 `rate` / `tickgap_us` / `maxticks` / `skipticks`。
+- 主测量源码：`benchmark/dpdk_parse_bench26_caliber.cpp`（含 PCT 分位、tcarry 修正、
+  g_parse/g_strat 打点）。A/B 开关见各变体：NOAPPLY / NOCOMPUTE / NOPUSH / NOCHK / NOBURSTPF / FB / PFN。
+- 授权数据 `~/shfedata` 不入仓。
