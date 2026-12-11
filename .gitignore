@@ -196,3 +196,5 @@ __pycache__/
 !/dpdk_mirp_v*.cpp
 !/benchmark/dpdk_mirp_v*.cpp
 !/benchmark/bench_*.cpp
+*.pcap
+benchmark/ticks_simnow.bin
