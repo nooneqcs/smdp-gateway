@@ -37,7 +37,7 @@ int main(int argc,char**argv){
     if(rte_eth_rx_queue_setup(0,0,1024,rte_eth_dev_socket_id(0),NULL,mp)<0) rte_exit(EXIT_FAILURE,"rxq\n");
     if(rte_eth_dev_start(0)<0) rte_exit(EXIT_FAILURE,"start\n");
     rte_delay_ms(2000);
-    { struct rte_eth_link lk{}; (void)rte_eth_link_get_nowait(0,&lk);
+    { struct rte_eth_link lk{}; int _lr=rte_eth_link_get_nowait(0,&lk); (void)_lr;
       printf("LX link=%u speed=%u target=%u\n",(unsigned)lk.link_status,(unsigned)lk.link_speed,g_target); fflush(stdout); }
     rte_eth_promiscuous_enable(0);
     const uint64_t hz=rte_get_tsc_hz();

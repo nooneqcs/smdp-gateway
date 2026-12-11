@@ -21,6 +21,9 @@ struct MdRec {
 #pragma pack(pop)
 static_assert(sizeof(MdRec)==264,"rec");
 static const double DBLMAX=1.7976931348623157e308;
+static const std::map<std::string,double> g_optTick = {
+#include "opt_tick.inc"
+};
 
 static uint64_t S=12345;
 static double rnd(){ S=S*6364136223846793005ull+1442695040888963407ull; return ((S>>33)&0xFFFFFF)/16777216.0; }
@@ -66,7 +69,7 @@ int main(int argc,char** argv){
     uint32_t got5=0; MdRec r;
     for(uint32_t i=0;i<n;++i){
         if(std::fread(&r,1,R,fi)!=R) break;
-        double t=tick_of(prod(r.InstrumentID));
+        double t = g_optTick.count(std::string(r.InstrumentID))? g_optTick.at(std::string(r.InstrumentID)) : tick_of(prod(r.InstrumentID));
         if(level_count(r.BidPrice,r.BidVolume)>=1){
             double p0=r.BidPrice[0]; int v0=r.BidVolume[0];
             for(int k=1;k<5;++k){ r.BidPrice[k]=snap(p0-k*t,t);

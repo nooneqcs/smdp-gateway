@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <cstdint>
 #include <vector>
 #include <algorithm>
@@ -16,6 +17,8 @@
 #include <rte_version.h>
 #include "mirp.h"
 #include "market2.h"
+#include "benchmark/wire_frame.h"
+#include "trade.h"
 #include "trade_hook4.h"
 
 #define POOL_N 16384
@@ -25,6 +28,27 @@
 #define MAXLAT 4000000
 
 using namespace smdp;
+
+struct WireOrder { uint64_t Ref; int64_t Ino; int64_t Px; int32_t Vol; uint8_t Side; uint8_t TIF; uint16_t Pad; };
+static_assert(sizeof(WireOrder)==32,"WireOrder 32B");
+struct Order { uint64_t ref=0; int64_t ino=0; double px=0; int64_t vol=0; uint8_t side=0; };
+alignas(64) static uint8_t g_wtmpl[256]; static uint16_t g_wtlen=0;
+static uint8_t g_wbody[sizeof(smdp::MirpHeader)+512];
+static uint8_t g_wsrc[6]={0}, g_wdst[6]={0xff,0xff,0xff,0xff,0xff,0xff};
+static const uint8_t g_SIP[4]={10,0,0,12}, g_DIP[4]={239,0,0,1};
+static uint64_t g_wref=0;
+static inline uint16_t build_order_frame_fast(uint8_t*out,const Order&o){
+    std::memcpy(out,g_wtmpl,66);
+    WireOrder wo; wo.Ref=o.ref; wo.Ino=o.ino; wo.Px=(int64_t)(o.px*10000.0+0.5); wo.Vol=(int32_t)o.vol; wo.Side=o.side; wo.TIF='0'; wo.Pad=0;
+    std::memcpy(out+66,&wo,sizeof wo); return g_wtlen;
+}
+static inline uint16_t build_order_frame(uint8_t*out,uint8_t*body,const uint8_t dmac[6],const uint8_t smac[6],const uint8_t sip[4],const uint8_t dip[4],uint32_t pktno,const Order&o){
+    WireOrder wo; wo.Ref=o.ref; wo.Ino=o.ino; wo.Px=(int64_t)(o.px*10000.0+0.5); wo.Vol=(int32_t)o.vol; wo.Side=o.side; wo.TIF='0'; wo.Pad=0;
+    std::memcpy(body+sizeof(smdp::MirpHeader),&wo,sizeof wo);
+    smdp::MirpHeader mh{}; mh.Flag=0x01; mh.TypeID=0x02; mh.Length=(uint16_t)sizeof wo; mh.PacketNo=pktno; mh.TopicID=1001;
+    std::memcpy(body,&mh,sizeof mh);
+    return (uint16_t)wire::BuildUdpFrame(out,body,sizeof(smdp::MirpHeader)+sizeof wo,dmac,smac,sip,dip,40000,1001,0);
+}
 static struct rte_mempool *g_mp;
 
 template<class T,size_t N>
@@ -63,6 +87,18 @@ struct Tick { int64_t ino; double bid, ask; uint64_t t_prod; };
 
 static SPSC<Tick,QN> g_q;               // 仅 SYNTH 用
 static uint64_t* g_lat=nullptr; static size_t g_nlat=0;
+static int64_t g_target=41;
+static uint32_t g_e2e[MAXLAT]; static size_t g_ne2e=0;
+static uint32_t g_sw[MAXLAT]; static size_t g_nsw=0;
+__attribute__((destructor)) static void sw_dump(){ if(g_nsw){ std::sort(g_sw,g_sw+g_nsw); uint64_t sm=0; for(size_t z=0;z<g_nsw;z++) sm+=g_sw[z]; printf("SW(rx_burst->tx) n=%zu mean=%.0f p50=%.0f p99=%.0f ns\n", g_nsw,(double)sm/g_nsw,(double)g_sw[g_nsw*50/100],(double)g_sw[g_nsw*99/100]); } }
+__attribute__((destructor)) static void e2e_dump(){
+    if(!g_ne2e){ printf("E2E(HW) n=0\n"); return; }
+    std::sort(g_e2e,g_e2e+g_ne2e);
+    uint64_t sm=0; for(size_t z=0;z<g_ne2e;z++) sm+=g_e2e[z];
+    printf("E2E(HW) n=%zu mean=%.0f p50=%.0f p90=%.0f p99=%.0f max=%.0f ns\n",
+        g_ne2e,(double)sm/g_ne2e,(double)g_e2e[g_ne2e*50/100],
+        (double)g_e2e[g_ne2e*90/100],(double)g_e2e[g_ne2e*99/100],(double)g_e2e[g_ne2e-1]);
+}
 static std::atomic<bool> g_stop{false}, g_record{true};
 static uint64_t g_consumed=0, g_dropped=0;
 
@@ -72,6 +108,14 @@ static int consumer_main(void*){        // SYNTH 专用：只计数
         while(g_q.pop(t)) g_consumed++;
     }
     while(g_q.pop(t)) g_consumed++;
+    if(g_ne2e){
+        std::sort(g_e2e,g_e2e+g_ne2e);
+        uint64_t sum=0; for(size_t z=0;z<g_ne2e;z++) sum+=g_e2e[z];
+        printf("E2E(HW) n=%zu mean=%.0f p50=%.0f p90=%.0f p99=%.0f max=%.0f ns\n",
+            g_ne2e,(double)sum/g_ne2e,
+            (double)g_e2e[g_ne2e*50/100],(double)g_e2e[g_ne2e*90/100],
+            (double)g_e2e[g_ne2e*99/100],(double)g_e2e[g_ne2e-1]);
+    }
     return 0;
 }
 
@@ -136,6 +180,11 @@ int main(int argc,char**argv){
     if(!g_mp){printf("mempool fail\n");return -1;}
     if(port_init(0)!=0) return -1;
     rte_eth_dev_set_link_up(0); rte_delay_ms(2000);
+    { struct rte_ether_addr _ea; rte_eth_macaddr_get(0,&_ea); std::memcpy(g_wsrc,_ea.addr_bytes,6); }
+    g_wtlen=build_order_frame(g_wtmpl,g_wbody,g_wdst,g_wsrc,g_SIP,g_DIP,0,Order{});
+    printf("[wireorder] g_wtlen=%u (expect 98)\n",(unsigned)g_wtlen);
+    { const char* te=getenv("TARGET"); if(te) g_target=strtoll(te,0,10); }
+    { int tr=rte_eth_timesync_enable(0); printf("[ts] timesync_enable=%d target=%lld\n",tr,(long long)g_target); }
 
     /* ---- 打印 i210 MAC + 发一帧 dummy 让交换机学习，便于单播不泛洪 ---- */
     {
@@ -230,6 +279,7 @@ int main(int argc,char**argv){
         for(uint16_t i=0;i<nb;i++){
             if(i+1<nb) rte_prefetch0(rte_pktmbuf_mtod(mb[i+1],void*));
             uint8_t*d=rte_pktmbuf_mtod(mb[i],uint8_t*); uint16_t len=mb[i]->data_len;
+            { static int _np=0; if(_np++<10) printf("TSIP ts=%u pkt_len=%u\n", mb[i]->hash.rss, len); }
             if(len>kHdr){
                 const uint8_t* mirp=d+kHdr; uint16_t mlen=len-kHdr;
                 MirpHeader h;
@@ -244,7 +294,26 @@ int main(int argc,char**argv){
                         t.bid=st.book.Bid[0].Price;
                         t.ask=st.book.Ask[0].Price;
                         t.t_prod=t_rx;            // 起点：rx_burst 返回
-                        trade_on_tick(t);         // 同核内联，不入队
+                        trade_on_tick(t);
+                        if(g_target<0 || ino==g_target){
+                            uint32_t rx_lo = mb[i]->hash.rss;
+                            { static int _en=0; if(_en++<5) printf("[e2e in] ino=%lld rx_lo=%u\n",(long long)ino,(unsigned)rx_lo); }      /* Tp 低32位 ns */
+                            struct rte_mbuf *om = rte_pktmbuf_alloc(g_mp);
+                            if(om){
+                                uint8_t *p3=rte_pktmbuf_mtod(om,uint8_t*);
+                                Order _o; _o.ref=++g_wref; _o.ino=(int64_t)g_target;
+                                _o.px=(t.ask>0? t.ask : (t.bid>0? t.bid : 100.0)); _o.vol=1; _o.side=0;
+                                int _ol=build_order_frame_fast(p3,_o);
+                                om->data_len=_ol; om->pkt_len=_ol;
+                                om->ol_flags |= RTE_MBUF_F_TX_IEEE1588_TMST;
+                                { int _tr=rte_eth_tx_burst(0,0,&om,1); if(_tr==0) rte_pktmbuf_free(om); { uint64_t _tt=rte_rdtsc(); if(g_nsw<MAXLAT) g_sw[g_nsw++]=(uint32_t)((double)(_tt-t_rx)*k); } { static int _tc=0; if(_tc++<5) printf("[tx] ret=%d\n",_tr);} }
+                                struct timespec tt={0}; int sp=0;
+                                while(rte_eth_timesync_read_tx_timestamp(0,&tt)!=0 && ++sp<200000){}
+                                uint64_t tx_ns=(uint64_t)tt.tv_sec*1000000000ull+(uint64_t)tt.tv_nsec;
+                                if(tx_ns && g_ne2e<MAXLAT)
+                                    g_e2e[g_ne2e++]=(uint32_t)((uint32_t)tx_ns-(uint32_t)rx_lo); { static int _rc=0; if(_rc++<5) printf("[e2e rec] tx_ns=%llu rx_lo=%u\n",(unsigned long long)tx_ns,(unsigned)rx_lo); }
+                            }
+                        }         // 同核内联，不入队
                         ++total_enq;
                     }
                     mv.ClearTouched();

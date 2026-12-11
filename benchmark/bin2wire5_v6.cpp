@@ -256,7 +256,7 @@ int main(int argc,char** argv){
         int64_t sl=(r.LocalUs-t0)/500000;
         if(sl!=curSlice){ seal_all(); curSlice=sl; g_snapNo=++pktno; }
 
-        std::string k(r.InstrumentID); auto& s=st[k];
+        std::string k(r.InstrumentID); auto& s=st[k]; s.topic=1000;
         if(!s.ino){
             s.ino=++g_ino;
             s.tick = g_optTick.count(k)? g_optTick.at(k) : tick_of(p);
@@ -266,7 +266,7 @@ int main(int argc,char** argv){
             sp=put_snap_prefix(sp,g_snapNo,pktno+1,r.TradingDay,r.UpdateTime,(uint16_t)r.UpdateMillisec,s.topic);
             size_t scur=(size_t)(sp-(body+sizeof(MirpHeader)));
             memcpy(body+sizeof(MirpHeader)+scur,stmp,slen); scur+=slen;
-            if(send_pkt(scur,0x32,s.topic,false)){++nSnapPkt;++sumContracts;}
+            if(false){++nSnapPkt;++sumContracts;}
             commit(s,r); continue;
         }
         uint8_t tmp[256]; size_t dl=build_delta_str(tmp,r,s);

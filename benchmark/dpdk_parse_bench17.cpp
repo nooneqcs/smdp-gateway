@@ -21,15 +21,26 @@ static inline int64_t rdv(const uint8_t*& q){
     return zz(v);
 }
 static uint32_t g_target=0; static int g_early=0; static volatile uint64_t g_mism=0;
-static inline uint64_t scan_run(const uint8_t* mirp,uint32_t ml,int early,bool* found){
+static inline uint64_t scan_run(const uint8_t* mirp,uint32_t ml,int mode,bool* found){
     MirpHeader h; *found=false; if(ParseMirpHeader(mirp,ml,h)!=0) return 0;
     const uint8_t* p=mirp+24; const uint8_t* end=p+h.Length; uint64_t s=0; bool hit=false;
+    int dir=0; int64_t prev=0; bool hp=false;
     while(p+4<=end){
         uint16_t fid; int16_t fs; memcpy(&fid,p,2); memcpy(&fs,p+2,2);
         __builtin_prefetch(p+128,0,0); const uint8_t* b=p+4; p=b+fs; if(p>end) break;
         if(fid==0x0003){ const uint8_t* q=b; int64_t ino=rdv(q);
+            if(!hp){ prev=ino; hp=true; }
+            else if(dir==0){ dir=(ino>prev)?1:-1; prev=ino; }
             if(ino==(int64_t)g_target){ hit=true; *found=true; }
-            else { hit=false; if(early && ino>(int64_t)g_target) break; }
+            else {
+                hit=false;
+                if(mode==1 && ino>(int64_t)g_target) break;
+                else if(mode==4 && ino<(int64_t)g_target) break;
+                else if(mode==5){
+                    if(dir==1 && ino>(int64_t)g_target) break;
+                    if(dir==-1 && ino<(int64_t)g_target) break;
+                }
+            }
             continue; }
         if(!hit) continue;
         if(fid==0x1001){ uint8_t x=b[2],y=b[3],z=b[4];
@@ -42,8 +53,9 @@ static inline uint64_t scan_run(const uint8_t* mirp,uint32_t ml,int early,bool* 
     return s;
 }
 static inline uint64_t scan_entry(const uint8_t* mirp,uint32_t ml){
-    bool f=false; uint64_t s=scan_run(mirp,ml,g_early>=1,&f);
-    if(g_early==1 && !f) s=scan_run(mirp,ml,0,&f);
+    int mode = (g_early==4)?4 : (g_early==5)?5 : (g_early>=1)?1 : 0;
+    bool f=false; uint64_t s=scan_run(mirp,ml,mode,&f);
+    if((g_early==1||g_early==4||g_early==5) && !f) s=scan_run(mirp,ml,0,&f);
     return s;
 }
 #define BURST 32
@@ -60,7 +72,7 @@ int main(int argc,char**argv){
     if(rte_eth_rx_queue_setup(0,0,1024,rte_eth_dev_socket_id(0),NULL,mp)<0) rte_exit(EXIT_FAILURE,"rxq\n");
     if(rte_eth_dev_start(0)<0) rte_exit(EXIT_FAILURE,"start\n");
     rte_delay_ms(2000);
-    { struct rte_eth_link lk{}; (void)rte_eth_link_get_nowait(0,&lk);
+    { struct rte_eth_link lk{}; int _lr=rte_eth_link_get_nowait(0,&lk); (void)_lr;
       printf("LX link=%u speed=%u target=%u early=%d\n",(unsigned)lk.link_status,(unsigned)lk.link_speed,g_target,g_early); fflush(stdout); }
     rte_eth_promiscuous_enable(0);
     const uint64_t hz=rte_get_tsc_hz();
@@ -87,7 +99,8 @@ int main(int argc,char**argv){
                 bool f1=false,f2=false;
                 uint64_t a=scan_run(d+u+8,(uint32_t)ml,0,&f1);
                 uint64_t b=scan_run(d+u+8,(uint32_t)ml,1,&f2);
-                if(a!=b) ++g_mism;
+                uint64_t c=scan_run(d+u+8,(uint32_t)ml,5,&f2);
+                if(a!=b || a!=c) ++g_mism;
                 g_sink^=a;
             } else g_sink^=scan_entry(d+u+8,(uint32_t)ml);
             bytes+=ml; ++npkt;
