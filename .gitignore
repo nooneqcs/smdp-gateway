@@ -193,3 +193,6 @@ __pycache__/
 /dpdk_mirp_v*
 /benchmark/dpdk_mirp_v*
 /benchmark/bench_*
+!/dpdk_mirp_v*.cpp
+!/benchmark/dpdk_mirp_v*.cpp
+!/benchmark/bench_*.cpp
